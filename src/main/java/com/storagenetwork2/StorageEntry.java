@@ -19,10 +19,12 @@ public final class StorageEntry {
 
     public static final class SnapshotBlob {
         public final int worldVersion;
+        public final double storedWorldHours;
         public final byte[] data;
 
-        public SnapshotBlob(int worldVersion, byte[] data) {
+        public SnapshotBlob(int worldVersion, double storedWorldHours, byte[] data) {
             this.worldVersion = worldVersion;
+            this.storedWorldHours = storedWorldHours;
             this.data = data;
         }
     }

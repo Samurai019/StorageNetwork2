@@ -19,21 +19,55 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Core in-memory AE2-style virtual storage vault with atomic binary persistence.
+ * Core in-memory AE2-style virtual storage vault with:
+ * - Save-wide shared storage & 5-tier weight capacity (100 / 300 / 1000 / 3000 / 10000)
+ * - Preservation upgrade modules (Fridge using Sandbox FridgeFactor, Freezer with zero decay)
+ * - Atomic binary persistence (v2 format, backward-compatible with v1)
  */
 public final class StorageVault {
 
     private static final int MAGIC = 0x534E3256; // "SN2V"
-    private static final int FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION_V1 = 1;
+    private static final int FORMAT_VERSION_V2 = 2;
+    private static final int FORMAT_VERSION_V3 = 3;
+
+    public static final double[] WEIGHT_TIERS = { 100.0, 300.0, 1000.0, 3000.0, 10000.0 };
 
     private final Map<String, StorageEntry> entries = new LinkedHashMap<>();
     private long totalItems = 0L;
+    private double totalWeight = 0.0;
+    private int weightTier = 0; // 0..4
+    private boolean hasFridgeModule = false;
+    private boolean hasFreezerModule = false;
+    private boolean hasTrashModule = false;
     private boolean dirty = false;
+
+    public static final class DepositOutcome {
+        public final boolean ok;
+        public final String reason; // "OK", "NULL", "OVERWEIGHT", "ERROR"
+        public final double itemWeight;
+        public final double currentWeight;
+        public final double maxWeight;
+
+        public DepositOutcome(boolean ok, String reason, double itemWeight, double currentWeight, double maxWeight) {
+            this.ok = ok;
+            this.reason = reason;
+            this.itemWeight = itemWeight;
+            this.currentWeight = currentWeight;
+            this.maxWeight = maxWeight;
+        }
+    }
 
     public static final class QueryResult {
         public final int totalMatched;
         public final int totalTypes;
         public final long totalItems;
+        public final double totalWeight;
+        public final double maxWeight;
+        public final int weightTier;
+        public final boolean hasFridge;
+        public final boolean hasFreezer;
+        public final boolean hasTrash;
         public final List<StorageEntry> page;
         public final Map<String, Integer> categoryCounts;
 
@@ -41,12 +75,24 @@ public final class StorageVault {
                 int totalMatched,
                 int totalTypes,
                 long totalItems,
+                double totalWeight,
+                double maxWeight,
+                int weightTier,
+                boolean hasFridge,
+                boolean hasFreezer,
+                boolean hasTrash,
                 List<StorageEntry> page,
                 Map<String, Integer> categoryCounts
         ) {
             this.totalMatched = totalMatched;
             this.totalTypes = totalTypes;
             this.totalItems = totalItems;
+            this.totalWeight = totalWeight;
+            this.maxWeight = maxWeight;
+            this.weightTier = weightTier;
+            this.hasFridge = hasFridge;
+            this.hasFreezer = hasFreezer;
+            this.hasTrash = hasTrash;
             this.page = page;
             this.categoryCounts = categoryCounts;
         }
@@ -55,6 +101,11 @@ public final class StorageVault {
     public synchronized void clear() {
         entries.clear();
         totalItems = 0L;
+        totalWeight = 0.0;
+        weightTier = 0;
+        hasFridgeModule = false;
+        hasFreezerModule = false;
+        hasTrashModule = false;
         dirty = false;
     }
 
@@ -71,11 +122,121 @@ public final class StorageVault {
     }
 
     public synchronized double getTotalWeight() {
-        double sum = 0.0;
-        for (StorageEntry e : entries.values()) {
-            sum += (double) e.unitWeight * e.getCount();
+        return Math.max(0.0, totalWeight);
+    }
+
+    public synchronized int getWeightTier() {
+        return weightTier;
+    }
+
+    public synchronized int getMaxWeightTier() {
+        return WEIGHT_TIERS.length - 1;
+    }
+
+    public synchronized double getMaxWeight() {
+        int idx = Math.max(0, Math.min(WEIGHT_TIERS.length - 1, weightTier));
+        return WEIGHT_TIERS[idx];
+    }
+
+    public synchronized double getNextMaxWeight() {
+        if (weightTier >= WEIGHT_TIERS.length - 1) {
+            return -1.0;
         }
-        return sum;
+        return WEIGHT_TIERS[weightTier + 1];
+    }
+
+    public synchronized boolean hasFridgeModule() {
+        return hasFridgeModule;
+    }
+
+    public synchronized boolean hasFreezerModule() {
+        return hasFreezerModule;
+    }
+
+    public synchronized boolean hasTrashModule() {
+        return hasTrashModule;
+    }
+
+    public synchronized boolean canUpgradeWeight() {
+        return weightTier < WEIGHT_TIERS.length - 1;
+    }
+
+    public synchronized boolean upgradeWeightTier() {
+        if (!canUpgradeWeight()) {
+            return false;
+        }
+        weightTier++;
+        dirty = true;
+        return true;
+    }
+
+    public synchronized boolean installFridgeModule() {
+        if (hasFridgeModule) {
+            return false;
+        }
+        hasFridgeModule = true;
+        dirty = true;
+        return true;
+    }
+
+    public synchronized boolean installFreezerModule() {
+        if (hasFreezerModule) {
+            return false;
+        }
+        hasFreezerModule = true;
+        dirty = true;
+        return true;
+    }
+
+    public synchronized boolean installTrashModule() {
+        if (hasTrashModule) {
+            return false;
+        }
+        hasTrashModule = true;
+        dirty = true;
+        return true;
+    }
+
+    /**
+     * Permanently deletes up to {@code requestedCount} items from {@code bucketKey}.
+     * Requires the Trash module to be installed.
+     */
+    public synchronized int deleteItems(String bucketKey, int requestedCount) {
+        if (!hasTrashModule || bucketKey == null || requestedCount <= 0) {
+            return 0;
+        }
+        StorageEntry entry = entries.get(bucketKey);
+        if (entry == null || entry.isEmpty()) {
+            return 0;
+        }
+
+        int deleted = 0;
+        int limit = (int) Math.min(requestedCount, entry.getCount());
+        if (entry.mode == StorageEntry.MODE_PURE_STACK) {
+            long taken = entry.takePureCount(limit);
+            deleted = (int) taken;
+            totalItems -= taken;
+            totalWeight = Math.max(0.0, totalWeight - (double) entry.unitWeight * taken);
+        } else {
+            for (int i = 0; i < limit; i++) {
+                if (entry.popSnapshot() == null) break;
+                deleted++;
+                totalItems--;
+                totalWeight = Math.max(0.0, totalWeight - entry.unitWeight);
+            }
+        }
+
+        if (entry.isEmpty()) {
+            entries.remove(bucketKey);
+        }
+        if (totalItems <= 0) {
+            totalItems = 0;
+            totalWeight = 0.0;
+        }
+        if (deleted > 0) {
+            dirty = true;
+        }
+        return deleted;
     }
 
     public synchronized int getPureStackBucketCount() {
@@ -95,13 +256,19 @@ public final class StorageVault {
     }
 
     /**
-     * Captures and stores one InventoryItem into the vault.
-     * Caller should remove the item from its source container ONLY if this returns true.
+     * Captures and stores one InventoryItem into the vault if within weight capacity.
      */
-    public synchronized boolean deposit(InventoryItem item) throws IOException {
+    public synchronized DepositOutcome deposit(InventoryItem item) throws IOException {
+        double maxW = getMaxWeight();
         if (item == null) {
-            return false;
+            return new DepositOutcome(false, "NULL", 0.0, getTotalWeight(), maxW);
         }
+
+        double itemW = Math.max(0.0, ItemClassifier.computeTotalWeight(item));
+        if (totalWeight + itemW > maxW + 1e-4) {
+            return new DepositOutcome(false, "OVERWEIGHT", itemW, getTotalWeight(), maxW);
+        }
+
         ItemClassifier.ClassifiedItem classified = ItemClassifier.classifyAndCapture(item);
         StorageEntry entry = entries.get(classified.bucketKey);
         if (entry == null) {
@@ -123,13 +290,13 @@ public final class StorageVault {
             entry.pushSnapshot(classified.snapshot);
         }
         totalItems++;
+        totalWeight += entry.unitWeight;
         dirty = true;
-        return true;
+        return new DepositOutcome(true, "OK", entry.unitWeight, getTotalWeight(), maxW);
     }
 
     /**
      * Withdraws up to {@code requestedCount} items from {@code bucketKey} into {@code targetContainer}.
-     * Returns the actual number of items withdrawn.
      */
     public synchronized int withdraw(String bucketKey, int requestedCount, ItemContainer targetContainer) {
         if (bucketKey == null || requestedCount <= 0 || targetContainer == null) {
@@ -151,6 +318,7 @@ public final class StorageVault {
                     targetContainer.AddItem(created);
                     entry.takePureCount(1L);
                     totalItems--;
+                    totalWeight = Math.max(0.0, totalWeight - entry.unitWeight);
                     withdrawn++;
                 } catch (IOException ex) {
                     System.err.println("[StorageNetwork2] Failed to create pure item " + entry.fullType + ": " + ex.getMessage());
@@ -164,13 +332,13 @@ public final class StorageVault {
                     break;
                 }
                 try {
-                    InventoryItem restored = ItemClassifier.deserializeSnapshot(blob);
+                    InventoryItem restored = ItemClassifier.deserializeSnapshot(blob, hasFridgeModule, hasFreezerModule);
                     ensureContainerUniqueId(restored, targetContainer);
                     targetContainer.AddItem(restored);
                     totalItems--;
+                    totalWeight = Math.max(0.0, totalWeight - entry.unitWeight);
                     withdrawn++;
                 } catch (IOException ex) {
-                    // Roll back so we never eat the player's item
                     entry.pushSnapshot(blob);
                     System.err.println("[StorageNetwork2] Failed to restore snapshot " + entry.fullType + ": " + ex.getMessage());
                     break;
@@ -180,6 +348,9 @@ public final class StorageVault {
 
         if (entry.isEmpty()) {
             entries.remove(bucketKey);
+        }
+        if (totalItems == 0) {
+            totalWeight = 0.0;
         }
         if (withdrawn > 0) {
             targetContainer.setDrawDirty(true);
@@ -238,7 +409,19 @@ public final class StorageVault {
                 ? new ArrayList<>(matched.subList(safeOffset, end))
                 : new ArrayList<>();
 
-        return new QueryResult(matched.size(), entries.size(), totalItems, page, categoryCounts);
+        return new QueryResult(
+                matched.size(),
+                entries.size(),
+                totalItems,
+                getTotalWeight(),
+                getMaxWeight(),
+                weightTier,
+                hasFridgeModule,
+                hasFreezerModule,
+                hasTrashModule,
+                page,
+                categoryCounts
+        );
     }
 
     private static String[] tokenize(String searchText) {
@@ -294,7 +477,11 @@ public final class StorageVault {
 
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
             out.writeInt(MAGIC);
-            out.writeInt(FORMAT_VERSION);
+            out.writeInt(FORMAT_VERSION_V3);
+            out.writeInt(weightTier);
+            out.writeBoolean(hasFridgeModule);
+            out.writeBoolean(hasFreezerModule);
+            out.writeBoolean(hasTrashModule);
             out.writeInt(entries.size());
 
             for (StorageEntry entry : entries.values()) {
@@ -312,6 +499,7 @@ public final class StorageVault {
                     out.writeInt(entry.getSnapshots().size());
                     for (StorageEntry.SnapshotBlob blob : entry.getSnapshots()) {
                         out.writeInt(blob.worldVersion);
+                        out.writeDouble(blob.storedWorldHours);
                         out.writeInt(blob.data.length);
                         out.write(blob.data);
                     }
@@ -334,15 +522,27 @@ public final class StorageVault {
             return;
         }
 
+        double fallbackNow = ItemClassifier.currentWorldAgeHours();
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             int magic = in.readInt();
             if (magic != MAGIC) {
                 throw new IOException("Invalid StorageNetwork2 save header: 0x" + Integer.toHexString(magic));
             }
             int version = in.readInt();
-            if (version != FORMAT_VERSION) {
+            if (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION_V2 && version != FORMAT_VERSION_V3) {
                 throw new IOException("Unsupported StorageNetwork2 save version: " + version);
             }
+
+            if (version >= FORMAT_VERSION_V2) {
+                int savedTier = in.readInt();
+                weightTier = Math.max(0, Math.min(WEIGHT_TIERS.length - 1, savedTier));
+                hasFridgeModule = in.readBoolean();
+                hasFreezerModule = in.readBoolean();
+            }
+            if (version >= FORMAT_VERSION_V3) {
+                hasTrashModule = in.readBoolean();
+            }
+
             int count = in.readInt();
             for (int i = 0; i < count; i++) {
                 byte mode = in.readByte();
@@ -360,16 +560,19 @@ public final class StorageVault {
                         entry.addPureCount(stackCount);
                         entries.put(bucketKey, entry);
                         totalItems += stackCount;
+                        totalWeight += (double) unitWeight * stackCount;
                     }
                 } else if (mode == StorageEntry.MODE_SNAPSHOT_LIST) {
                     int blobCount = in.readInt();
                     for (int b = 0; b < blobCount; b++) {
                         int worldVersion = in.readInt();
+                        double storedHours = (version >= FORMAT_VERSION_V2) ? in.readDouble() : fallbackNow;
                         int len = in.readInt();
                         byte[] data = new byte[len];
                         in.readFully(data);
-                        entry.pushSnapshot(new StorageEntry.SnapshotBlob(worldVersion, data));
+                        entry.pushSnapshot(new StorageEntry.SnapshotBlob(worldVersion, storedHours, data));
                         totalItems++;
+                        totalWeight += unitWeight;
                     }
                     if (!entry.isEmpty()) {
                         entries.put(bucketKey, entry);

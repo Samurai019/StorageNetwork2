@@ -3,10 +3,14 @@ require "ISUI/ISTextEntryBox"
 require "ISUI/ISButton"
 require "ISUI/ISComboBox"
 require "ISUI/ISPanel"
+require "ISUI/ISModalDialog"
+require "StorageNetwork2/SN2_UpgradeUI"
 
 SN2TerminalWindow = ISCollapsableWindow:derive("SN2TerminalWindow")
 SN2TerminalWindow.instance = nil
 SN2TerminalWindow.savedLayout = nil
+
+local MAX_INTERACT_DIST = 4.5
 
 local SORT_MODES = {
     { key = "COUNT",    textKey = "UI_SN2_Sort_COUNT" },
@@ -35,6 +39,17 @@ end
 
 local function getFontH(font)
     return getTextManager():getFontHeight(font or UIFont.Small)
+end
+
+-- Shared electricity check helper (grid power before shutoff OR active generator)
+function SN2_SquareHasPower(square)
+    if not square then return false end
+    if square:haveElectricity() then return true end
+    local shutDay = SandboxVars and SandboxVars.ElecShutModifier or -1
+    if shutDay > -1 and GameTime:getInstance():getNightsSurvived() < shutDay then
+        return true
+    end
+    return false
 end
 
 -- Pixel-accurate UTF-8 safe truncation using MeasureStringX
@@ -101,14 +116,13 @@ function SN2ItemListPanel:new(x, y, w, h, rowH, parentWindow)
     o.lastClickTime = 0
     o.lastClickIndex = -1
 
-    -- Resizable column widths (Name column automatically takes remaining space)
     local saved = SN2TerminalWindow.savedLayout
     o.colCatW = (saved and saved.colCatW) or 165
     o.colWeightW = (saved and saved.colWeightW) or 84
     o.colCountW = (saved and saved.colCountW) or 92
     o.colGap = 12
 
-    o.draggingDivider = nil -- 1: Name|Cat, 2: Cat|Weight, 3: Weight|Count
+    o.draggingDivider = nil
     o.dragStartX = 0
     o.dragStartCatW = 0
     o.dragStartWeightW = 0
@@ -129,7 +143,6 @@ function SN2ItemListPanel:getColumnMetrics()
     local weightW = math.max(minWeightW, self.colWeightW)
     local catW = math.max(minCatW, self.colCatW)
 
-    -- Shrink columns proportionally if panel becomes narrower than their sum
     local avail = self.width - padL - padR - gap * 3 - minNameW
     local sumRight = catW + weightW + countW
     if avail > 0 and sumRight > avail then
@@ -189,14 +202,12 @@ function SN2ItemListPanel:prerender()
     local m = self:getColumnMetrics()
     local y = 2
 
-    -- Column header background
     self:drawRect(1, 1, self.width - 2, rowH - 2, 0.96, 0.12, 0.18, 0.26)
     self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColName"), m.nameW, UIFont.Small), m.nameX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
     self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCategory"), m.catW, UIFont.Small), m.catX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
     self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColWeight"), m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
     self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCount"), m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
 
-    -- Draw draggable header dividers (highlight hovered/active divider)
     local mouseX = self:getMouseX()
     local mouseY = self:getMouseY()
     local hoveredDiv = self.draggingDivider or self:hitTestDivider(mouseX, mouseY)
@@ -254,7 +265,6 @@ function SN2ItemListPanel:prerender()
 end
 
 function SN2ItemListPanel:onMouseDown(x, y)
-    -- Check draggable column dividers in the header first
     local div = self:hitTestDivider(x, y)
     if div then
         local m = self:getColumnMetrics()
@@ -326,17 +336,14 @@ function SN2ItemListPanel:updateColumnDrag(curX)
     local padTotal = 18 + self.colGap * 3
 
     if self.draggingDivider == 1 then
-        -- Between Name and Category: moving right shrinks Category, moving left grows Category
         local maxCatW = math.max(minCatW, self.width - padTotal - minNameW - self.dragStartWeightW - self.dragStartCountW)
         self.colCatW = math.max(minCatW, math.min(maxCatW, math.floor(self.dragStartCatW - dx)))
     elseif self.draggingDivider == 2 then
-        -- Between Category and Weight: transfer width between Category and Weight
         local pairSum = self.dragStartCatW + self.dragStartWeightW
         local newCatW = math.max(minCatW, math.min(pairSum - minWeightW, math.floor(self.dragStartCatW + dx)))
         self.colCatW = newCatW
         self.colWeightW = pairSum - newCatW
     elseif self.draggingDivider == 3 then
-        -- Between Weight and Count: transfer width between Weight and Count
         local pairSum = self.dragStartWeightW + self.dragStartCountW
         local newWeightW = math.max(minWeightW, math.min(pairSum - minCountW, math.floor(self.dragStartWeightW + dx)))
         self.colWeightW = newWeightW
@@ -383,14 +390,15 @@ function SN2ItemListPanel:onMouseWheel(del)
 end
 
 -- Main Terminal Window
-function SN2TerminalWindow:new(x, y, width, height, playerNum)
+function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
     local o = ISCollapsableWindow:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
     o.title = sn2Text("UI_SN2_Title")
     o.playerNum = playerNum or 0
+    o.terminalObj = terminalObj
     o.resizable = true
-    o.minimumWidth = 700
+    o.minimumWidth = 740
     o.minimumHeight = 360
     o.searchText = ""
     o.lastSearchText = ""
@@ -402,6 +410,9 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum)
     o.totalMatched = 0
     o.totalTypes = 0
     o.totalItems = 0
+    o.currentWeight = 0
+    o.maxWeight = 100
+    o.hasTrash = false
     o.lastQueryMs = 0
     o.currentItems = {}
     o.selectedKeys = {}
@@ -409,6 +420,7 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum)
     o.cachedStatsLine = ""
     o.cachedPageLine = ""
     o.statusMessage = sn2Text("UI_SN2_Ready")
+    o.lastGuardCheckMs = 0
     return o
 end
 
@@ -454,7 +466,6 @@ function SN2TerminalWindow:createChildren()
     self.ctrlH = ctrlH
     self.rowH = rowH
 
-    -- Top bar widgets
     self.searchBox = ISTextEntryBox:new("", 12, 30, 220, ctrlH)
     self.searchBox:initialise()
     self.searchBox:instantiate()
@@ -479,12 +490,10 @@ function SN2TerminalWindow:createChildren()
     self.orderBtn:initialise()
     self:addChild(self.orderBtn)
 
-    -- Center list panel
     self.listPanel = SN2ItemListPanel:new(12, 66, self.width - 24, 360, rowH, self)
     self.listPanel:initialise()
     self:addChild(self.listPanel)
 
-    -- Bottom action bar: Prev, Next, Refresh (left) + Withdraw 1/5/10/50/All (right)
     self.prevBtn = ISButton:new(12, 440, 66, ctrlH, sn2Text("UI_SN2_PrevPage"), self, SN2TerminalWindow.onPrevPage)
     self.prevBtn:initialise()
     self:addChild(self.prevBtn)
@@ -496,6 +505,10 @@ function SN2TerminalWindow:createChildren()
     self.refreshBtn = ISButton:new(160, 440, 64, ctrlH, sn2Text("UI_SN2_Refresh"), self, SN2TerminalWindow.refreshData)
     self.refreshBtn:initialise()
     self:addChild(self.refreshBtn)
+
+    self.upgradeBtn = ISButton:new(230, 440, 80, ctrlH, sn2Text("UI_SN2_UpgradesBtn"), self, SN2TerminalWindow.onOpenUpgrades)
+    self.upgradeBtn:initialise()
+    self:addChild(self.upgradeBtn)
 
     local withdrawSpecs = {
         { textKey = "UI_SN2_Withdraw1",   qty = 1 },
@@ -515,6 +528,14 @@ function SN2TerminalWindow:createChildren()
         table.insert(self.withdrawButtons, { btn = wBtn, label = label })
     end
 
+    self.deleteBtn = ISButton:new(0, 440, 80, ctrlH, sn2Text("UI_SN2_DeleteSelected"), self, SN2TerminalWindow.onRequestDeleteSelected)
+    self.deleteBtn:initialise()
+    self.deleteBtn.borderColor = { r = 0.85, g = 0.30, b = 0.30, a = 0.95 }
+    self.deleteBtn.backgroundColor = { r = 0.35, g = 0.10, b = 0.10, a = 0.90 }
+    self.deleteBtn.backgroundColorMouseOver = { r = 0.55, g = 0.16, b = 0.16, a = 0.95 }
+    self.deleteBtn:setVisible(false)
+    self:addChild(self.deleteBtn)
+
     self:layoutChildren(false)
     self:refreshData()
 end
@@ -530,7 +551,6 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local rh = self.resizable and self:resizeWidgetHeight() or 0
     local topY = self:titleBarHeight() + 10
 
-    -- Row 1: Top bar (right-aligned controls, search box expands with window width)
     local orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18)
     local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
     local sortW = math.max(100, measureW(sortSample) + 20)
@@ -568,64 +588,77 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.orderBtn:setWidth(orderW)
     self.orderBtn:setHeight(ctrlH)
 
-    -- Footer anchored safely above bottom resize bar
     local footerBlockH = fontH * 2 + 12
     local footerY = self.height - rh - footerBlockH
     self.footerY = footerY
 
-    -- Action bar sits right above footer
-    local actionY = footerY - ctrlH - 10
+    -- Two clean action rows above footer so buttons NEVER overlap at any window size
+    local actionRow2Y = footerY - ctrlH - 10
+    local actionRow1Y = actionRow2Y - ctrlH - 8
 
-    -- Left action controls: Prev, Next, Refresh, Page label
+    -- Action Row 1: Prev, Next, Page label (left) + Refresh, Upgrades (right)
     local bx = pad
     local prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18)
     self.prevBtn:setX(bx)
-    self.prevBtn:setY(actionY)
+    self.prevBtn:setY(actionRow1Y)
     self.prevBtn:setWidth(prevW)
     self.prevBtn:setHeight(ctrlH)
     bx = bx + prevW + gap
 
     local nextW = math.max(60, measureW(sn2Text("UI_SN2_NextPage")) + 18)
     self.nextBtn:setX(bx)
-    self.nextBtn:setY(actionY)
+    self.nextBtn:setY(actionRow1Y)
     self.nextBtn:setWidth(nextW)
     self.nextBtn:setHeight(ctrlH)
-    bx = bx + nextW + gap
-
-    local refW = math.max(54, measureW(sn2Text("UI_SN2_Refresh")) + 18)
-    self.refreshBtn:setX(bx)
-    self.refreshBtn:setY(actionY)
-    self.refreshBtn:setWidth(refW)
-    self.refreshBtn:setHeight(ctrlH)
-    bx = bx + refW + 10
+    bx = bx + nextW + 12
 
     self.pageLabelX = bx
-    self.pageLabelY = actionY + math.floor((ctrlH - fontH) / 2)
+    self.pageLabelY = actionRow1Y + math.floor((ctrlH - fontH) / 2)
 
-    -- Right action controls: Withdraw buttons
-    local wx = self.width - pad
-    for i = #self.withdrawButtons, 1, -1 do
+    local upgW = math.max(84, measureW(sn2Text("UI_SN2_UpgradesBtn")) + 20)
+    local upgX = self.width - pad - upgW
+    self.upgradeBtn:setX(upgX)
+    self.upgradeBtn:setY(actionRow1Y)
+    self.upgradeBtn:setWidth(upgW)
+    self.upgradeBtn:setHeight(ctrlH)
+
+    local refW = math.max(58, measureW(sn2Text("UI_SN2_Refresh")) + 18)
+    local refX = upgX - gap - refW
+    self.refreshBtn:setX(refX)
+    self.refreshBtn:setY(actionRow1Y)
+    self.refreshBtn:setWidth(refW)
+    self.refreshBtn:setHeight(ctrlH)
+
+    self.pageLabelMaxW = math.max(0, refX - gap - self.pageLabelX)
+
+    -- Action Row 2: Withdraw buttons (left) + Delete Selected button (right, visible when Trash module installed)
+    local wx = pad
+    for i = 1, #self.withdrawButtons do
         local entry = self.withdrawButtons[i]
-        local bw = math.max(54, measureW(entry.label) + 18)
-        wx = wx - bw
+        local bw = math.max(60, measureW(entry.label) + 20)
         entry.btn:setX(wx)
-        entry.btn:setY(actionY)
+        entry.btn:setY(actionRow2Y)
         entry.btn:setWidth(bw)
         entry.btn:setHeight(ctrlH)
-        wx = wx - gap
+        wx = wx + bw + gap
     end
-    self.pageLabelMaxW = math.max(0, wx - self.pageLabelX)
 
-    -- Center list panel fills all remaining space between top bar and action bar
+    if self.deleteBtn then
+        local delW = math.max(82, measureW(sn2Text("UI_SN2_DeleteSelected")) + 22)
+        self.deleteBtn:setX(self.width - pad - delW)
+        self.deleteBtn:setY(actionRow2Y)
+        self.deleteBtn:setWidth(delW)
+        self.deleteBtn:setHeight(ctrlH)
+    end
+
     local listY = topY + ctrlH + 10
-    local listH = math.max(rowH * 4, actionY - listY - 10)
+    local listH = math.max(rowH * 4, actionRow1Y - listY - 10)
     self.listPanel:setX(pad)
     self.listPanel:setY(listY)
     self.listPanel:setWidth(self.width - pad * 2)
     self.listPanel:setHeight(listH)
     self.listPanel:invalidateFittedText()
 
-    -- Dynamically recompute how many rows fit on screen
     local newPageSize = math.max(3, math.floor((listH - rowH - 4) / rowH))
     if newPageSize ~= self.pageSize then
         self.pageSize = newPageSize
@@ -641,6 +674,32 @@ function SN2TerminalWindow:onResize()
     self:saveWindowLayout()
 end
 
+function SN2TerminalWindow:onOpenUpgrades()
+    SN2UpgradeWindow.openOrFocus(self.playerNum, self)
+end
+
+function SN2TerminalWindow:checkTerminalGuard()
+    if not self.terminalObj then return end
+    local sq = self.terminalObj:getSquare()
+    local player = getSpecificPlayer(self.playerNum)
+    if not sq or not player or player:isDead() then
+        self:close()
+        return
+    end
+    if not SN2_SquareHasPower(sq) then
+        player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+        self:close()
+        return
+    end
+    local dx = player:getX() - (sq:getX() + 0.5)
+    local dy = player:getY() - (sq:getY() + 0.5)
+    local dz = math.abs(player:getZ() - sq:getZ())
+    if dz > 0 or (dx * dx + dy * dy) > (MAX_INTERACT_DIST * MAX_INTERACT_DIST) then
+        player:Say(sn2Text("UI_SN2_ClosedTooFar"))
+        self:close()
+    end
+end
+
 function SN2TerminalWindow:update()
     ISCollapsableWindow.update(self)
     if self.searchBox then
@@ -651,6 +710,12 @@ function SN2TerminalWindow:update()
             self.offset = 0
             self:refreshData()
         end
+    end
+
+    local now = getTimestampMs()
+    if now - self.lastGuardCheckMs >= 500 then
+        self.lastGuardCheckMs = now
+        self:checkTerminalGuard()
     end
 end
 
@@ -690,7 +755,14 @@ function SN2TerminalWindow:refreshData()
     self.totalMatched = math.floor(res.totalMatched or 0)
     self.totalTypes = math.floor(res.totalTypes or 0)
     self.totalItems = math.floor(res.totalItems or 0)
+    self.currentWeight = res.currentWeight or 0
+    self.maxWeight = res.maxWeight or 100
+    self.hasTrash = (res.hasTrash == true)
     self.lastQueryMs = res.elapsedMs or 0
+
+    if self.deleteBtn then
+        self.deleteBtn:setVisible(self.hasTrash)
+    end
 
     if self.offset > 0 and self.offset >= self.totalMatched then
         self.offset = math.max(0, math.floor((self.totalMatched - 1) / pageSize) * pageSize)
@@ -725,15 +797,15 @@ function SN2TerminalWindow:refreshData()
     local totalPages = math.max(1, math.ceil(self.totalMatched / pageSize))
     local curPage = math.min(totalPages, math.floor(self.offset / pageSize) + 1)
     self.cachedPageLine = sn2Text("UI_SN2_PageInfo", curPage, totalPages)
+    local weightStr = string.format("%.2f / %.0f kg", self.currentWeight, self.maxWeight)
     self.cachedStatsLine = sn2Text(
         "UI_SN2_StatsLine",
         self.totalItems,
         self.totalTypes,
-        self.totalMatched,
+        weightStr,
         string.format("%.2f", self.lastQueryMs or 0)
     )
 
-    -- Rebuild category combo options preserving selection
     if self.categoryCombo then
         local prevFilter = self.categoryFilter or "ALL"
         self.categoryCombo:clear()
@@ -854,8 +926,74 @@ function SN2TerminalWindow:withdrawSelected(qty)
     self:refreshData()
 end
 
+function SN2TerminalWindow:onRequestDeleteSelected()
+    if not StorageNetwork2 or not self.hasTrash then return end
+
+    local keys = {}
+    for k, v in pairs(self.selectedKeys) do
+        if v then
+            table.insert(keys, k)
+        end
+    end
+    if #keys == 0 then
+        self.statusMessage = sn2Text("UI_SN2_SelectFirst")
+        return
+    end
+
+    local msg
+    if #keys == 1 then
+        local displayName = keys[1]
+        for _, row in ipairs(self.currentItems or {}) do
+            if row.key == keys[1] then
+                displayName = row._displayFull or row.name or keys[1]
+                break
+            end
+        end
+        msg = sn2Text("UI_SN2_DeleteConfirmOne", displayName)
+    else
+        msg = sn2Text("UI_SN2_DeleteConfirmMany", #keys)
+    end
+
+    local core = getCore()
+    local mw = 420
+    local mh = 150
+    local mx = math.floor((core:getScreenWidth() - mw) / 2)
+    local my = math.floor((core:getScreenHeight() - mh) / 2)
+    local modal = ISModalDialog:new(mx, my, mw, mh, msg, true, self, SN2TerminalWindow.onConfirmDeleteSelected, self.playerNum, keys)
+    modal:initialise()
+    modal:addToUIManager()
+    modal:bringToTop()
+end
+
+function SN2TerminalWindow:onConfirmDeleteSelected(button, keys)
+    if not button or button.internal ~= "YES" then return end
+    if not StorageNetwork2 or not keys then return end
+
+    local totalDeleted = 0
+    local groupsDeleted = 0
+    local totalMs = 0
+    for _, key in ipairs(keys) do
+        local res = StorageNetwork2.deleteItems(key, 99999999)
+        if res then
+            local d = math.floor(res.deleted or 0)
+            totalMs = totalMs + (res.elapsedMs or 0)
+            if d > 0 then
+                totalDeleted = totalDeleted + d
+                groupsDeleted = groupsDeleted + 1
+            end
+            self.selectedKeys[key] = nil
+        end
+    end
+
+    self.statusMessage = sn2Text("UI_SN2_DeleteDone", groupsDeleted, totalDeleted, string.format("%.2f", totalMs))
+    self:refreshData()
+end
+
 function SN2TerminalWindow:close()
     self:saveWindowLayout()
+    if SN2UpgradeWindow.instance then
+        SN2UpgradeWindow.instance:close()
+    end
     if StorageNetwork2 then
         StorageNetwork2.saveIfDirty()
     end
@@ -864,9 +1002,11 @@ function SN2TerminalWindow:close()
     SN2TerminalWindow.instance = nil
 end
 
-function SN2TerminalWindow.openOrToggle(playerNum)
+function SN2TerminalWindow.openForObject(playerNum, terminalObj)
     if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-        SN2TerminalWindow.instance:close()
+        SN2TerminalWindow.instance.terminalObj = terminalObj
+        SN2TerminalWindow.instance:refreshData()
+        SN2TerminalWindow.instance:bringToTop()
         return
     end
     local core = getCore()
@@ -879,13 +1019,12 @@ function SN2TerminalWindow.openOrToggle(playerNum)
     local x = (saved and saved.x) or math.floor((screenW - w) / 2)
     local y = (saved and saved.y) or math.max(20, math.floor((screenH - h) / 2))
 
-    -- Keep window within current screen bounds
     w = math.min(w, screenW - 20)
     h = math.min(h, screenH - 20)
     x = math.max(0, math.min(x, screenW - w))
     y = math.max(0, math.min(y, screenH - h))
 
-    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0)
+    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalObj)
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)

@@ -4,23 +4,41 @@ A high-performance **AE2-style (Applied Energistics 2) virtual item storage netw
 
 ## Why Java + ZombieBuddy?
 
-Pure Lua storage mods in Project Zomboid struggle with large item counts due to Kahlua VM overhead and per-item `InventoryItem` allocations. StorageNetwork2 moves item indexing, search, sorting, serialization, and binary persistence to native Java 25, while keeping the Lua terminal UI lightweight via virtual paging.
+Pure Lua storage mods in Project Zomboid struggle with large item counts due to Kahlua VM overhead and per-item `InventoryItem` allocations. StorageNetwork2 moves item indexing, search, sorting, serialization, food spoilage math, and binary persistence to native Java 25, while keeping the Lua terminal UI lightweight via virtual paging (`< 1ms` queries).
 
-## Features (v0.1.0 - Singleplayer Prototype)
+---
 
-- **Two-tier virtual storage engine (`StorageVault`)**:
-  - **Pure Stack** for plain stateless items (`fullType + count`)
-  - **Lossless Native Snapshot** (`saveWithSize` / `loadItem`) for stateful items (weapons, attachments, food, clothing, fluids, containers with nested items, ModData, durability/uses)
-  - Automatic unique item ID regeneration on withdraw to prevent container ID collisions
+## Development Progress (研发进度)
+
+### Completed (已完成并通过游戏内实测)
+
+- **v0.1.0 — Core Virtual Storage Engine**
+  - Two-tier Java storage engine (`StorageVault`): **Pure Stack** for plain items + **Lossless Native Snapshot** (`saveWithSize` / `loadItem`) for stateful items (weapons, attachments, fluids, containers, ModData, durability/uses)
+  - Automatic fresh unique item ID regeneration on withdraw (prevents `container already has id` errors)
   - Recursive unreduced total weight calculation for containers (prevents backpack weight-reduction exploits)
-- **Fast Java-side query engine**: multi-keyword search, category filtering, sorting (`count / name / category / weight`), and windowed paging (`< 1ms` queries)
-- **Atomic per-save binary persistence**: saved to `<current_save>/StorageNetwork2.dat` via temp-file atomic replace
-- **Modern resizable Lua Terminal UI (`F8` / context menu)**:
-  - Bottom-right drag-to-resize with dynamic row count & responsive controls
-  - Draggable column header dividers (`Name | Category | Weight | Count`)
-  - `Ctrl+Click` multi-select, `Shift+Click` range select, double-click quick withdraw, batch withdraw (`1 / 5 / 10 / 50 / All`)
-  - Built-in B42 JSON translations (`CN` / `EN`)
+  - Fast Java-side multi-keyword search, category filter, sorting (`count / name / category / weight`), and windowed paging
+  - Atomic per-save binary persistence (`<current_save>/StorageNetwork2.dat`, backward-compatible across v1/v2/v3)
   - Player key ring protection during bulk deposits
+  - Resizable Lua Terminal UI with draggable column header dividers (`Name | Category | Weight | Count`), `Ctrl+Click` multi-select, `Shift+Click` range select, double-click quick withdraw, and B42 JSON translations (`CN` / `EN`)
+
+- **v0.2.0 — Physical Terminal, Power, Weight Upgrades & Modules**
+  - **Physical Terminal Furniture**: Uses vanilla desktop computer sprite (`appliances_com_01_72`); removed global hotkey; requires right-clicking a placed terminal within range (auto-closes when walking away or losing power); save-wide shared network across multiple terminals
+  - **Electricity Requirement**: Requires active grid power or generator coverage to open and operate
+  - **Contextual Deposit**: Inventory right-click `"放入终端"` option only appears while the terminal UI is open
+  - **5-Tier Weight Capacity Upgrades**: `100 → 300 → 1000 → 3000 → 10000 kg` with strict overweight rejection (currently 1x `Base.Nails` per tier for testing)
+  - **Preservation Module (2-Stage Upgrade)**:
+    - `Lv.0` Ambient: settles real decay on withdraw using sandbox `FoodRotSpeed`
+    - `Lv.1` Fridge: settles decay on withdraw using exact B42 sandbox `FridgeFactor` × `FoodRotSpeed` (zero background tick cost)
+    - `Lv.2` Freezer: zero food decay (syncs `lastAged` on withdraw)
+  - **Trash Module**: Unlocks a red **`删除选中`** button in the terminal with native Yes/No confirmation modal (`ISModalDialog`) for permanent deletion
+
+### Planned Next (后续计划)
+
+- **Washer & Dryer Module (自动洗涤与烘干模块)**: Time-based automatic blood, dirt, and wetness removal for stored clothing
+- **Formal Crafting & Upgrade Recipes**: Replace test placement & 1-nail test upgrades with balanced survival crafting recipes and dedicated upgrade items/components
+- **Optional Future Extensions**: Power consumption / generator load, wireless range upgrade, crafting table integration, multiplayer sync
+
+---
 
 ## Requirements
 
