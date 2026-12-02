@@ -1,0 +1,893 @@
+require "ISUI/ISCollapsableWindow"
+require "ISUI/ISTextEntryBox"
+require "ISUI/ISButton"
+require "ISUI/ISComboBox"
+require "ISUI/ISPanel"
+
+SN2TerminalWindow = ISCollapsableWindow:derive("SN2TerminalWindow")
+SN2TerminalWindow.instance = nil
+SN2TerminalWindow.savedLayout = nil
+
+local SORT_MODES = {
+    { key = "COUNT",    textKey = "UI_SN2_Sort_COUNT" },
+    { key = "NAME",     textKey = "UI_SN2_Sort_NAME" },
+    { key = "CATEGORY", textKey = "UI_SN2_Sort_CATEGORY" },
+    { key = "WEIGHT",   textKey = "UI_SN2_Sort_WEIGHT" },
+}
+
+local function sn2Text(key, a1, a2, a3, a4)
+    if a4 ~= nil then
+        return getText(key, tostring(a1), tostring(a2), tostring(a3), tostring(a4))
+    elseif a3 ~= nil then
+        return getText(key, tostring(a1), tostring(a2), tostring(a3))
+    elseif a2 ~= nil then
+        return getText(key, tostring(a1), tostring(a2))
+    elseif a1 ~= nil then
+        return getText(key, tostring(a1))
+    else
+        return getText(key)
+    end
+end
+
+local function measureW(text, font)
+    return getTextManager():MeasureStringX(font or UIFont.Small, tostring(text or ""))
+end
+
+local function getFontH(font)
+    return getTextManager():getFontHeight(font or UIFont.Small)
+end
+
+-- Pixel-accurate UTF-8 safe truncation using MeasureStringX
+local function fitTextToWidth(text, maxPx, font)
+    local s = tostring(text or "")
+    if maxPx <= 12 or measureW(s, font) <= maxPx then
+        return s
+    end
+    local ellipsis = "..."
+    local ellW = measureW(ellipsis, font)
+    local target = maxPx - ellW
+    if target <= 0 then return ellipsis end
+
+    local chars = {}
+    local i = 1
+    local len = #s
+    while i <= len do
+        local b = string.byte(s, i)
+        local step = 1
+        if b >= 240 then step = 4
+        elseif b >= 224 then step = 3
+        elseif b >= 192 then step = 2
+        end
+        table.insert(chars, string.sub(s, i, i + step - 1))
+        i = i + step
+    end
+
+    local lo, hi = 1, #chars
+    local best = 0
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local cand = table.concat(chars, "", 1, mid)
+        if measureW(cand, font) <= target then
+            best = mid
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    if best <= 0 then return ellipsis end
+    return table.concat(chars, "", 1, best) .. ellipsis
+end
+
+local function translateCategory(rawCat)
+    if not rawCat or rawCat == "" then return "" end
+    local translated = getTextOrNull("IGUI_ItemCat_" .. tostring(rawCat))
+    if translated and translated ~= "" then
+        return translated
+    end
+    return tostring(rawCat)
+end
+
+-- Lightweight virtual-scrolled list panel with draggable column dividers
+local SN2ItemListPanel = ISPanel:derive("SN2ItemListPanel")
+
+function SN2ItemListPanel:new(x, y, w, h, rowH, parentWindow)
+    local o = ISPanel:new(x, y, w, h)
+    setmetatable(o, self)
+    self.__index = self
+    o.parentWindow = parentWindow
+    o.rowH = rowH
+    o.backgroundColor = { r = 0.08, g = 0.10, b = 0.13, a = 0.96 }
+    o.borderColor = { r = 0.28, g = 0.45, b = 0.62, a = 0.9 }
+    o.lastClickTime = 0
+    o.lastClickIndex = -1
+
+    -- Resizable column widths (Name column automatically takes remaining space)
+    local saved = SN2TerminalWindow.savedLayout
+    o.colCatW = (saved and saved.colCatW) or 165
+    o.colWeightW = (saved and saved.colWeightW) or 84
+    o.colCountW = (saved and saved.colCountW) or 92
+    o.colGap = 12
+
+    o.draggingDivider = nil -- 1: Name|Cat, 2: Cat|Weight, 3: Weight|Count
+    o.dragStartX = 0
+    o.dragStartCatW = 0
+    o.dragStartWeightW = 0
+    o.dragStartCountW = 0
+    return o
+end
+
+function SN2ItemListPanel:getColumnMetrics()
+    local gap = self.colGap
+    local minNameW = 140
+    local minCatW = 64
+    local minWeightW = 54
+    local minCountW = 58
+    local padL = 10
+    local padR = 8
+
+    local countW = math.max(minCountW, self.colCountW)
+    local weightW = math.max(minWeightW, self.colWeightW)
+    local catW = math.max(minCatW, self.colCatW)
+
+    -- Shrink columns proportionally if panel becomes narrower than their sum
+    local avail = self.width - padL - padR - gap * 3 - minNameW
+    local sumRight = catW + weightW + countW
+    if avail > 0 and sumRight > avail then
+        local scale = avail / sumRight
+        catW = math.max(minCatW, math.floor(catW * scale))
+        weightW = math.max(minWeightW, math.floor(weightW * scale))
+        countW = math.max(minCountW, math.floor(countW * scale))
+    end
+
+    local countX = self.width - padR - countW
+    local weightX = countX - gap - weightW
+    local catX = weightX - gap - catW
+    local nameX = padL
+    local nameW = math.max(60, catX - gap - nameX)
+
+    local div1X = math.floor(catX - gap / 2)
+    local div2X = math.floor(weightX - gap / 2)
+    local div3X = math.floor(countX - gap / 2)
+
+    return {
+        nameX = nameX, nameW = nameW,
+        catX = catX, catW = catW,
+        weightX = weightX, weightW = weightW,
+        countX = countX, countW = countW,
+        div1X = div1X, div2X = div2X, div3X = div3X,
+    }
+end
+
+function SN2ItemListPanel:hitTestDivider(x, y)
+    if y < 0 or y > self.rowH + 2 then
+        return nil
+    end
+    local m = self:getColumnMetrics()
+    local tol = 6
+    if math.abs(x - m.div1X) <= tol then return 1 end
+    if math.abs(x - m.div2X) <= tol then return 2 end
+    if math.abs(x - m.div3X) <= tol then return 3 end
+    return nil
+end
+
+function SN2ItemListPanel:invalidateFittedText()
+    local items = self.parentWindow and self.parentWindow.currentItems
+    if not items then return end
+    for i = 1, #items do
+        items[i]._displayNameFit = nil
+        items[i]._displayCatFit = nil
+    end
+end
+
+function SN2ItemListPanel:prerender()
+    ISPanel.prerender(self)
+    local win = self.parentWindow
+    local items = win.currentItems or {}
+    local rowH = self.rowH
+    local fontH = getFontH(UIFont.Small)
+    local textOffsetY = math.floor((rowH - fontH) / 2)
+    local m = self:getColumnMetrics()
+    local y = 2
+
+    -- Column header background
+    self:drawRect(1, 1, self.width - 2, rowH - 2, 0.96, 0.12, 0.18, 0.26)
+    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColName"), m.nameW, UIFont.Small), m.nameX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
+    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCategory"), m.catW, UIFont.Small), m.catX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
+    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColWeight"), m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
+    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCount"), m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
+
+    -- Draw draggable header dividers (highlight hovered/active divider)
+    local mouseX = self:getMouseX()
+    local mouseY = self:getMouseY()
+    local hoveredDiv = self.draggingDivider or self:hitTestDivider(mouseX, mouseY)
+    local divs = { m.div1X, m.div2X, m.div3X }
+    for idx = 1, 3 do
+        local dx = divs[idx]
+        if hoveredDiv == idx then
+            self:drawRect(dx - 1, 2, 3, rowH - 4, 0.95, 0.45, 0.85, 1.0)
+            self:drawRect(dx, rowH, 1, self.height - rowH - 2, 0.45, 0.45, 0.85, 1.0)
+        else
+            self:drawRect(dx, 4, 1, rowH - 8, 0.65, 0.35, 0.55, 0.72)
+        end
+    end
+
+    y = y + rowH
+
+    if #items == 0 then
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_EmptyHint"), self.width - 28, UIFont.Small), 14, y + 14, 0.65, 0.70, 0.75, 1.0, UIFont.Small)
+        return
+    end
+
+    for i = 1, #items do
+        if y + rowH > self.height - 2 then break end
+        local row = items[i]
+        local isSelected = (win.selectedKeys[row.key] == true)
+        local isHovered = (not self.draggingDivider and mouseX >= 0 and mouseX <= self.width and mouseY >= y and mouseY < y + rowH)
+
+        if isSelected then
+            self:drawRect(2, y, self.width - 4, rowH - 1, 0.85, 0.18, 0.42, 0.65)
+        elseif isHovered then
+            self:drawRect(2, y, self.width - 4, rowH - 1, 0.65, 0.14, 0.24, 0.34)
+        elseif i % 2 == 0 then
+            self:drawRect(2, y, self.width - 4, rowH - 1, 0.35, 0.12, 0.15, 0.19)
+        end
+
+        local nameR, nameG, nameB = 0.92, 0.95, 0.98
+        if row.isPureStack then
+            nameR, nameG, nameB = 0.78, 0.96, 1.0
+        end
+
+        if row._displayNameFit == nil then
+            row._displayNameFit = fitTextToWidth(row._displayFull, m.nameW, UIFont.Small)
+        end
+        if row._displayCatFit == nil then
+            row._displayCatFit = fitTextToWidth(row._displayCat, m.catW, UIFont.Small)
+        end
+
+        self:drawText(row._displayNameFit, m.nameX, y + textOffsetY, nameR, nameG, nameB, 1.0, UIFont.Small)
+        self:drawText(row._displayCatFit, m.catX, y + textOffsetY, 0.68, 0.78, 0.86, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(row._weightStr, m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.68, 0.78, 0.86, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(row._countStr, m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.45, 0.95, 0.65, 1.0, UIFont.Small)
+
+        y = y + rowH
+    end
+end
+
+function SN2ItemListPanel:onMouseDown(x, y)
+    -- Check draggable column dividers in the header first
+    local div = self:hitTestDivider(x, y)
+    if div then
+        local m = self:getColumnMetrics()
+        self.draggingDivider = div
+        self.dragStartX = x
+        self.dragStartCatW = m.catW
+        self.dragStartWeightW = m.weightW
+        self.dragStartCountW = m.countW
+        return true
+    end
+
+    local rowIndex = math.floor((y - self.rowH - 2) / self.rowH) + 1
+    local win = self.parentWindow
+    local items = win.currentItems or {}
+    if rowIndex >= 1 and rowIndex <= #items then
+        local row = items[rowIndex]
+        local ctrl = isCtrlKeyDown()
+        local shift = isShiftKeyDown()
+
+        if shift and win.lastSelectedIndex and win.lastSelectedIndex >= 1 and win.lastSelectedIndex <= #items then
+            if not ctrl then
+                win.selectedKeys = {}
+            end
+            local fromIdx = math.min(win.lastSelectedIndex, rowIndex)
+            local toIdx = math.max(win.lastSelectedIndex, rowIndex)
+            for i = fromIdx, toIdx do
+                win.selectedKeys[items[i].key] = true
+            end
+            self.lastClickTime = 0
+            self.lastClickIndex = -1
+        elseif ctrl then
+            if win.selectedKeys[row.key] then
+                win.selectedKeys[row.key] = nil
+            else
+                win.selectedKeys[row.key] = true
+            end
+            win.lastSelectedIndex = rowIndex
+            self.lastClickTime = 0
+            self.lastClickIndex = -1
+        else
+            win.selectedKeys = {}
+            win.selectedKeys[row.key] = true
+            win.lastSelectedIndex = rowIndex
+
+            local now = getTimestampMs()
+            if self.lastClickIndex == rowIndex and (now - self.lastClickTime) < 350 then
+                win:withdrawSelected(1)
+                self.lastClickTime = 0
+                self.lastClickIndex = -1
+            else
+                self.lastClickTime = now
+                self.lastClickIndex = rowIndex
+            end
+        end
+
+        win:updateSelectionStatus()
+    elseif y > self.rowH then
+        win:clearSelection()
+    end
+end
+
+function SN2ItemListPanel:updateColumnDrag(curX)
+    if not self.draggingDivider then return end
+    local dx = curX - self.dragStartX
+    local minNameW = 140
+    local minCatW = 64
+    local minWeightW = 54
+    local minCountW = 58
+    local padTotal = 18 + self.colGap * 3
+
+    if self.draggingDivider == 1 then
+        -- Between Name and Category: moving right shrinks Category, moving left grows Category
+        local maxCatW = math.max(minCatW, self.width - padTotal - minNameW - self.dragStartWeightW - self.dragStartCountW)
+        self.colCatW = math.max(minCatW, math.min(maxCatW, math.floor(self.dragStartCatW - dx)))
+    elseif self.draggingDivider == 2 then
+        -- Between Category and Weight: transfer width between Category and Weight
+        local pairSum = self.dragStartCatW + self.dragStartWeightW
+        local newCatW = math.max(minCatW, math.min(pairSum - minWeightW, math.floor(self.dragStartCatW + dx)))
+        self.colCatW = newCatW
+        self.colWeightW = pairSum - newCatW
+    elseif self.draggingDivider == 3 then
+        -- Between Weight and Count: transfer width between Weight and Count
+        local pairSum = self.dragStartWeightW + self.dragStartCountW
+        local newWeightW = math.max(minWeightW, math.min(pairSum - minCountW, math.floor(self.dragStartWeightW + dx)))
+        self.colWeightW = newWeightW
+        self.colCountW = pairSum - newWeightW
+    end
+
+    self:invalidateFittedText()
+end
+
+function SN2ItemListPanel:onMouseMove(dx, dy)
+    if self.draggingDivider then
+        self:updateColumnDrag(self:getMouseX())
+    end
+end
+
+function SN2ItemListPanel:onMouseMoveOutside(dx, dy)
+    if self.draggingDivider then
+        self:updateColumnDrag(self:getMouseX())
+    end
+end
+
+function SN2ItemListPanel:onMouseUp(x, y)
+    if self.draggingDivider then
+        self.draggingDivider = nil
+        self.parentWindow:saveWindowLayout()
+    end
+end
+
+function SN2ItemListPanel:onMouseUpOutside(x, y)
+    if self.draggingDivider then
+        self.draggingDivider = nil
+        self.parentWindow:saveWindowLayout()
+    end
+end
+
+function SN2ItemListPanel:onMouseWheel(del)
+    local win = self.parentWindow
+    if del > 0 then
+        win:changeOffset(3)
+    elseif del < 0 then
+        win:changeOffset(-3)
+    end
+    return true
+end
+
+-- Main Terminal Window
+function SN2TerminalWindow:new(x, y, width, height, playerNum)
+    local o = ISCollapsableWindow:new(x, y, width, height)
+    setmetatable(o, self)
+    self.__index = self
+    o.title = sn2Text("UI_SN2_Title")
+    o.playerNum = playerNum or 0
+    o.resizable = true
+    o.minimumWidth = 700
+    o.minimumHeight = 360
+    o.searchText = ""
+    o.lastSearchText = ""
+    o.categoryFilter = "ALL"
+    o.sortIndex = 1
+    o.ascending = false
+    o.offset = 0
+    o.pageSize = 15
+    o.totalMatched = 0
+    o.totalTypes = 0
+    o.totalItems = 0
+    o.lastQueryMs = 0
+    o.currentItems = {}
+    o.selectedKeys = {}
+    o.lastSelectedIndex = nil
+    o.cachedStatsLine = ""
+    o.cachedPageLine = ""
+    o.statusMessage = sn2Text("UI_SN2_Ready")
+    return o
+end
+
+function SN2TerminalWindow:getSelectedCount()
+    local count = 0
+    for _ in pairs(self.selectedKeys) do
+        count = count + 1
+    end
+    return count
+end
+
+function SN2TerminalWindow:clearSelection()
+    self.selectedKeys = {}
+    self.lastSelectedIndex = nil
+    self:updateSelectionStatus()
+end
+
+function SN2TerminalWindow:updateSelectionStatus()
+    local n = self:getSelectedCount()
+    if n > 1 then
+        self.statusMessage = sn2Text("UI_SN2_SelectedCount", n)
+    end
+end
+
+function SN2TerminalWindow:saveWindowLayout()
+    SN2TerminalWindow.savedLayout = {
+        x = self:getX(),
+        y = self:getY(),
+        w = self:getWidth(),
+        h = self:getHeight(),
+        colCatW = self.listPanel and self.listPanel.colCatW or 165,
+        colWeightW = self.listPanel and self.listPanel.colWeightW or 84,
+        colCountW = self.listPanel and self.listPanel.colCountW or 92,
+    }
+end
+
+function SN2TerminalWindow:createChildren()
+    ISCollapsableWindow.createChildren(self)
+
+    local fontH = getFontH(UIFont.Small)
+    local ctrlH = math.max(26, fontH + 10)
+    local rowH = math.max(24, fontH + 8)
+    self.ctrlH = ctrlH
+    self.rowH = rowH
+
+    -- Top bar widgets
+    self.searchBox = ISTextEntryBox:new("", 12, 30, 220, ctrlH)
+    self.searchBox:initialise()
+    self.searchBox:instantiate()
+    self.searchBox:setPlaceholderText(sn2Text("UI_SN2_SearchPlaceholder"))
+    self:addChild(self.searchBox)
+
+    self.clearBtn = ISButton:new(240, 30, 58, ctrlH, sn2Text("UI_SN2_Clear"), self, SN2TerminalWindow.onClearSearch)
+    self.clearBtn:initialise()
+    self:addChild(self.clearBtn)
+
+    self.categoryCombo = ISComboBox:new(306, 30, 180, ctrlH, self, SN2TerminalWindow.onCategoryChanged)
+    self.categoryCombo:initialise()
+    self.categoryCombo:addOptionWithData(sn2Text("UI_SN2_AllCategories", 0), "ALL")
+    self:addChild(self.categoryCombo)
+
+    local sortTitle = sn2Text("UI_SN2_SortPrefix", sn2Text(SORT_MODES[self.sortIndex].textKey))
+    self.sortBtn = ISButton:new(494, 30, 106, ctrlH, sortTitle, self, SN2TerminalWindow.onCycleSort)
+    self.sortBtn:initialise()
+    self:addChild(self.sortBtn)
+
+    self.orderBtn = ISButton:new(608, 30, 64, ctrlH, sn2Text("UI_SN2_OrderDesc"), self, SN2TerminalWindow.onToggleOrder)
+    self.orderBtn:initialise()
+    self:addChild(self.orderBtn)
+
+    -- Center list panel
+    self.listPanel = SN2ItemListPanel:new(12, 66, self.width - 24, 360, rowH, self)
+    self.listPanel:initialise()
+    self:addChild(self.listPanel)
+
+    -- Bottom action bar: Prev, Next, Refresh (left) + Withdraw 1/5/10/50/All (right)
+    self.prevBtn = ISButton:new(12, 440, 66, ctrlH, sn2Text("UI_SN2_PrevPage"), self, SN2TerminalWindow.onPrevPage)
+    self.prevBtn:initialise()
+    self:addChild(self.prevBtn)
+
+    self.nextBtn = ISButton:new(86, 440, 66, ctrlH, sn2Text("UI_SN2_NextPage"), self, SN2TerminalWindow.onNextPage)
+    self.nextBtn:initialise()
+    self:addChild(self.nextBtn)
+
+    self.refreshBtn = ISButton:new(160, 440, 64, ctrlH, sn2Text("UI_SN2_Refresh"), self, SN2TerminalWindow.refreshData)
+    self.refreshBtn:initialise()
+    self:addChild(self.refreshBtn)
+
+    local withdrawSpecs = {
+        { textKey = "UI_SN2_Withdraw1",   qty = 1 },
+        { textKey = "UI_SN2_Withdraw5",   qty = 5 },
+        { textKey = "UI_SN2_Withdraw10",  qty = 10 },
+        { textKey = "UI_SN2_Withdraw50",  qty = 50 },
+        { textKey = "UI_SN2_WithdrawAll", qty = -1 },
+    }
+    self.withdrawButtons = {}
+    for _, spec in ipairs(withdrawSpecs) do
+        local label = sn2Text(spec.textKey)
+        local wBtn = ISButton:new(0, 440, 66, ctrlH, label, self, function(target)
+            target:withdrawSelected(spec.qty)
+        end)
+        wBtn:initialise()
+        self:addChild(wBtn)
+        table.insert(self.withdrawButtons, { btn = wBtn, label = label })
+    end
+
+    self:layoutChildren(false)
+    self:refreshData()
+end
+
+function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
+    if not self.listPanel then return end
+
+    local pad = 12
+    local gap = 8
+    local fontH = getFontH(UIFont.Small)
+    local ctrlH = self.ctrlH or math.max(26, fontH + 10)
+    local rowH = self.rowH or math.max(24, fontH + 8)
+    local rh = self.resizable and self:resizeWidgetHeight() or 0
+    local topY = self:titleBarHeight() + 10
+
+    -- Row 1: Top bar (right-aligned controls, search box expands with window width)
+    local orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18)
+    local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
+    local sortW = math.max(100, measureW(sortSample) + 20)
+    local catW = math.min(210, math.max(135, math.floor(self.width * 0.21)))
+    local clearW = math.max(54, measureW(sn2Text("UI_SN2_Clear")) + 18)
+
+    local orderX = self.width - pad - orderW
+    local sortX = orderX - gap - sortW
+    local catX = sortX - gap - catW
+    local clearX = catX - gap - clearW
+    local searchW = math.max(110, clearX - gap - pad)
+
+    self.searchBox:setX(pad)
+    self.searchBox:setY(topY)
+    self.searchBox:setWidth(searchW)
+    self.searchBox:setHeight(ctrlH)
+
+    self.clearBtn:setX(clearX)
+    self.clearBtn:setY(topY)
+    self.clearBtn:setWidth(clearW)
+    self.clearBtn:setHeight(ctrlH)
+
+    self.categoryCombo:setX(catX)
+    self.categoryCombo:setY(topY)
+    self.categoryCombo:setWidth(catW)
+    self.categoryCombo:setHeight(ctrlH)
+
+    self.sortBtn:setX(sortX)
+    self.sortBtn:setY(topY)
+    self.sortBtn:setWidth(sortW)
+    self.sortBtn:setHeight(ctrlH)
+
+    self.orderBtn:setX(orderX)
+    self.orderBtn:setY(topY)
+    self.orderBtn:setWidth(orderW)
+    self.orderBtn:setHeight(ctrlH)
+
+    -- Footer anchored safely above bottom resize bar
+    local footerBlockH = fontH * 2 + 12
+    local footerY = self.height - rh - footerBlockH
+    self.footerY = footerY
+
+    -- Action bar sits right above footer
+    local actionY = footerY - ctrlH - 10
+
+    -- Left action controls: Prev, Next, Refresh, Page label
+    local bx = pad
+    local prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18)
+    self.prevBtn:setX(bx)
+    self.prevBtn:setY(actionY)
+    self.prevBtn:setWidth(prevW)
+    self.prevBtn:setHeight(ctrlH)
+    bx = bx + prevW + gap
+
+    local nextW = math.max(60, measureW(sn2Text("UI_SN2_NextPage")) + 18)
+    self.nextBtn:setX(bx)
+    self.nextBtn:setY(actionY)
+    self.nextBtn:setWidth(nextW)
+    self.nextBtn:setHeight(ctrlH)
+    bx = bx + nextW + gap
+
+    local refW = math.max(54, measureW(sn2Text("UI_SN2_Refresh")) + 18)
+    self.refreshBtn:setX(bx)
+    self.refreshBtn:setY(actionY)
+    self.refreshBtn:setWidth(refW)
+    self.refreshBtn:setHeight(ctrlH)
+    bx = bx + refW + 10
+
+    self.pageLabelX = bx
+    self.pageLabelY = actionY + math.floor((ctrlH - fontH) / 2)
+
+    -- Right action controls: Withdraw buttons
+    local wx = self.width - pad
+    for i = #self.withdrawButtons, 1, -1 do
+        local entry = self.withdrawButtons[i]
+        local bw = math.max(54, measureW(entry.label) + 18)
+        wx = wx - bw
+        entry.btn:setX(wx)
+        entry.btn:setY(actionY)
+        entry.btn:setWidth(bw)
+        entry.btn:setHeight(ctrlH)
+        wx = wx - gap
+    end
+    self.pageLabelMaxW = math.max(0, wx - self.pageLabelX)
+
+    -- Center list panel fills all remaining space between top bar and action bar
+    local listY = topY + ctrlH + 10
+    local listH = math.max(rowH * 4, actionY - listY - 10)
+    self.listPanel:setX(pad)
+    self.listPanel:setY(listY)
+    self.listPanel:setWidth(self.width - pad * 2)
+    self.listPanel:setHeight(listH)
+    self.listPanel:invalidateFittedText()
+
+    -- Dynamically recompute how many rows fit on screen
+    local newPageSize = math.max(3, math.floor((listH - rowH - 4) / rowH))
+    if newPageSize ~= self.pageSize then
+        self.pageSize = newPageSize
+        if refreshIfPageChanged then
+            self:refreshData()
+        end
+    end
+end
+
+function SN2TerminalWindow:onResize()
+    ISCollapsableWindow.onResize(self)
+    self:layoutChildren(true)
+    self:saveWindowLayout()
+end
+
+function SN2TerminalWindow:update()
+    ISCollapsableWindow.update(self)
+    if self.searchBox then
+        local txt = self.searchBox:getInternalText() or ""
+        if txt ~= self.lastSearchText then
+            self.lastSearchText = txt
+            self.searchText = txt
+            self.offset = 0
+            self:refreshData()
+        end
+    end
+end
+
+function SN2TerminalWindow:render()
+    ISCollapsableWindow.render(self)
+    local fontH = getFontH(UIFont.Small)
+    if self.cachedPageLine and self.cachedPageLine ~= "" and (self.pageLabelMaxW or 0) > 40 then
+        self:drawText(fitTextToWidth(self.cachedPageLine, self.pageLabelMaxW, UIFont.Small), self.pageLabelX, self.pageLabelY, 0.72, 0.80, 0.88, 1.0, UIFont.Small)
+    end
+    local maxFooterW = self.width - 24
+    self:drawText(fitTextToWidth(self.cachedStatsLine or "", maxFooterW, UIFont.Small), 12, self.footerY, 0.65, 0.85, 1.0, 1.0, UIFont.Small)
+    self:drawText(fitTextToWidth(self.statusMessage or "", maxFooterW, UIFont.Small), 12, self.footerY + fontH + 4, 0.85, 0.90, 0.80, 1.0, UIFont.Small)
+end
+
+function SN2TerminalWindow:refreshData()
+    if not StorageNetwork2 then
+        self.currentItems = {}
+        self.cachedStatsLine = ""
+        self.cachedPageLine = ""
+        self.statusMessage = sn2Text("UI_SN2_NoBackend")
+        return
+    end
+
+    local pageSize = self.pageSize or 15
+    local sortMode = SORT_MODES[self.sortIndex].key
+    local res = StorageNetwork2.query(
+        self.searchText or "",
+        self.categoryFilter or "ALL",
+        sortMode,
+        self.ascending,
+        self.offset,
+        pageSize
+    )
+
+    if not res then return end
+
+    self.totalMatched = math.floor(res.totalMatched or 0)
+    self.totalTypes = math.floor(res.totalTypes or 0)
+    self.totalItems = math.floor(res.totalItems or 0)
+    self.lastQueryMs = res.elapsedMs or 0
+
+    if self.offset > 0 and self.offset >= self.totalMatched then
+        self.offset = math.max(0, math.floor((self.totalMatched - 1) / pageSize) * pageSize)
+        res = StorageNetwork2.query(
+            self.searchText or "",
+            self.categoryFilter or "ALL",
+            sortMode,
+            self.ascending,
+            self.offset,
+            pageSize
+        )
+    end
+
+    self.currentItems = {}
+    if res.items then
+        local idx = 1
+        while res.items[idx] ~= nil do
+            local row = res.items[idx]
+            local fullName = tostring(row.name or row.fullType)
+            if row.detail and row.detail ~= "" then
+                fullName = fullName .. " " .. tostring(row.detail)
+            end
+            row._displayFull = fullName
+            row._displayCat = translateCategory(row.category)
+            row._weightStr = string.format("%.2f", tonumber(row.weight) or 0)
+            row._countStr = "x" .. tostring(math.floor(tonumber(row.count) or 0))
+            table.insert(self.currentItems, row)
+            idx = idx + 1
+        end
+    end
+
+    local totalPages = math.max(1, math.ceil(self.totalMatched / pageSize))
+    local curPage = math.min(totalPages, math.floor(self.offset / pageSize) + 1)
+    self.cachedPageLine = sn2Text("UI_SN2_PageInfo", curPage, totalPages)
+    self.cachedStatsLine = sn2Text(
+        "UI_SN2_StatsLine",
+        self.totalItems,
+        self.totalTypes,
+        self.totalMatched,
+        string.format("%.2f", self.lastQueryMs or 0)
+    )
+
+    -- Rebuild category combo options preserving selection
+    if self.categoryCombo then
+        local prevFilter = self.categoryFilter or "ALL"
+        self.categoryCombo:clear()
+        self.categoryCombo:addOptionWithData(sn2Text("UI_SN2_AllCategories", self.totalTypes), "ALL")
+        local selectedIdx = 1
+        if res.categories then
+            local cIdx = 1
+            while res.categories[cIdx] ~= nil do
+                local c = res.categories[cIdx]
+                local catLabel = translateCategory(c.name) .. " (" .. tostring(math.floor(c.count or 0)) .. ")"
+                self.categoryCombo:addOptionWithData(catLabel, c.name)
+                if c.name == prevFilter then
+                    selectedIdx = cIdx + 1
+                end
+                cIdx = cIdx + 1
+            end
+        end
+        self.categoryCombo.selected = selectedIdx
+    end
+end
+
+function SN2TerminalWindow:changeOffset(delta)
+    local pageSize = self.pageSize or 15
+    local maxOffset = math.max(0, self.totalMatched - pageSize)
+    local nextOffset = math.max(0, math.min(maxOffset, self.offset + delta))
+    if nextOffset ~= self.offset then
+        self.offset = nextOffset
+        self:refreshData()
+    end
+end
+
+function SN2TerminalWindow:onPrevPage()
+    self:changeOffset(-(self.pageSize or 15))
+end
+
+function SN2TerminalWindow:onNextPage()
+    self:changeOffset(self.pageSize or 15)
+end
+
+function SN2TerminalWindow:onClearSearch()
+    self.searchBox:setText("")
+    self.searchText = ""
+    self.lastSearchText = ""
+    self.offset = 0
+    self:refreshData()
+end
+
+function SN2TerminalWindow:onCategoryChanged()
+    local data = self.categoryCombo:getOptionData(self.categoryCombo.selected)
+    self.categoryFilter = data or "ALL"
+    self.offset = 0
+    self:refreshData()
+end
+
+function SN2TerminalWindow:onCycleSort()
+    self.sortIndex = (self.sortIndex % #SORT_MODES) + 1
+    local title = sn2Text("UI_SN2_SortPrefix", sn2Text(SORT_MODES[self.sortIndex].textKey))
+    self.sortBtn:setTitle(title)
+    self.offset = 0
+    self:refreshData()
+end
+
+function SN2TerminalWindow:onToggleOrder()
+    self.ascending = not self.ascending
+    self.orderBtn:setTitle(self.ascending and sn2Text("UI_SN2_OrderAsc") or sn2Text("UI_SN2_OrderDesc"))
+    self.offset = 0
+    self:refreshData()
+end
+
+function SN2TerminalWindow:withdrawSelected(qty)
+    if not StorageNetwork2 then return end
+
+    local keys = {}
+    for k, v in pairs(self.selectedKeys) do
+        if v then
+            table.insert(keys, k)
+        end
+    end
+    if #keys == 0 then
+        self.statusMessage = sn2Text("UI_SN2_SelectFirst")
+        return
+    end
+
+    local player = getSpecificPlayer(self.playerNum)
+    if not player then return end
+    local inv = player:getInventory()
+
+    local requested = (qty < 0) and 99999999 or qty
+    if requested <= 0 then return end
+
+    local totalWithdrawn = 0
+    local groupsWithdrawn = 0
+    local totalMs = 0
+    local lastRem = 0
+
+    for _, key in ipairs(keys) do
+        local res = StorageNetwork2.withdraw(key, requested, inv)
+        if res then
+            local w = math.floor(res.withdrawn or 0)
+            local rem = math.floor(res.remaining or 0)
+            totalMs = totalMs + (res.elapsedMs or 0)
+            lastRem = rem
+            if w > 0 then
+                totalWithdrawn = totalWithdrawn + w
+                groupsWithdrawn = groupsWithdrawn + 1
+            end
+            if rem <= 0 then
+                self.selectedKeys[key] = nil
+            end
+        end
+    end
+
+    if #keys == 1 then
+        self.statusMessage = sn2Text("UI_SN2_WithdrawDone", totalWithdrawn, lastRem, string.format("%.2f", totalMs))
+    else
+        self.statusMessage = sn2Text("UI_SN2_BatchWithdrawDone", groupsWithdrawn, totalWithdrawn, string.format("%.2f", totalMs))
+    end
+    self:refreshData()
+end
+
+function SN2TerminalWindow:close()
+    self:saveWindowLayout()
+    if StorageNetwork2 then
+        StorageNetwork2.saveIfDirty()
+    end
+    self:setVisible(false)
+    self:removeFromUIManager()
+    SN2TerminalWindow.instance = nil
+end
+
+function SN2TerminalWindow.openOrToggle(playerNum)
+    if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+        SN2TerminalWindow.instance:close()
+        return
+    end
+    local core = getCore()
+    local screenW = core:getScreenWidth()
+    local screenH = core:getScreenHeight()
+
+    local saved = SN2TerminalWindow.savedLayout
+    local w = (saved and saved.w) or math.min(920, math.max(760, screenW - 80))
+    local h = (saved and saved.h) or math.min(620, math.max(460, screenH - 120))
+    local x = (saved and saved.x) or math.floor((screenW - w) / 2)
+    local y = (saved and saved.y) or math.max(20, math.floor((screenH - h) / 2))
+
+    -- Keep window within current screen bounds
+    w = math.min(w, screenW - 20)
+    h = math.min(h, screenH - 20)
+    x = math.max(0, math.min(x, screenW - w))
+    y = math.max(0, math.min(y, screenH - h))
+
+    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0)
+    win:initialise()
+    win:addToUIManager()
+    win:setVisible(true)
+    SN2TerminalWindow.instance = win
+end

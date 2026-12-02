@@ -1,0 +1,8 @@
+name=StorageNetwork2 (AE2 Virtual Storage)
+id=StorageNetwork2
+author=Astla
+description=High-performance AE2-style virtual item storage network powered by ZombieBuddy Java backend.
+require=\ZombieBuddy
+javaJarFile=media/java/StorageNetwork2.jar
+javaPkgName=com.storagenetwork2
+ZBVersionMin=2.0.0

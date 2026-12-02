@@ -1,0 +1,4 @@
+# Copy this file to gradle.properties and adjust paths for your local machine
+pzDir=C:/Program Files (x86)/Steam/steamapps/common/ProjectZomboid
+zbJar=C:/Program Files (x86)/Steam/steamapps/common/ProjectZomboid/ZombieBuddy.jar
+pzModsDir=C:/Users/YOUR_USERNAME/Zomboid/mods

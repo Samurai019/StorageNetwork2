@@ -1,0 +1,13 @@
+# Gradle & build outputs
+.gradle/
+build/
+mod/StorageNetwork2/42/media/java/*.jar
+
+# Local machine paths (see gradle.properties.example)
+gradle.properties
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+*.log

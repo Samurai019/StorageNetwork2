@@ -1,0 +1,53 @@
+plugins {
+    id 'java'
+}
+
+group = 'com.storagenetwork2'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+def pzDirPath = project.findProperty('pzDir') ?: 'E:/SteamLibrary/steamapps/common/ProjectZomboid'
+def zbJarPath = project.findProperty('zbJar') ?: "${pzDirPath}/ZombieBuddy.jar"
+def pzModsDirPath = project.findProperty('pzModsDir') ?: "${System.getProperty('user.home')}/Zomboid/mods"
+
+dependencies {
+    compileOnly files(zbJarPath)
+    compileOnly files("${pzDirPath}/projectzomboid.jar")
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+tasks.named('jar') {
+    archiveBaseName.set('StorageNetwork2')
+    archiveVersion.set('')
+    manifest {
+        attributes(
+            'Implementation-Title': 'StorageNetwork2',
+            'Implementation-Version': project.version
+        )
+    }
+}
+
+tasks.register('packageMod', Copy) {
+    dependsOn tasks.named('jar')
+    from(tasks.named('jar').get().archiveFile)
+    into(layout.projectDirectory.dir('mod/StorageNetwork2/42/media/java'))
+}
+
+tasks.register('installToGame', Copy) {
+    dependsOn tasks.named('packageMod')
+    from(layout.projectDirectory.dir('mod/StorageNetwork2'))
+    into(file("${pzModsDirPath}/StorageNetwork2"))
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('packageMod')
+}
