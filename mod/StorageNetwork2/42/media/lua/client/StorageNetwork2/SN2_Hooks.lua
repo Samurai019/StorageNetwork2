@@ -1,7 +1,17 @@
 require "StorageNetwork2/SN2_TerminalUI"
 
-local TERMINAL_SPRITE = "appliances_com_01_72"
 local OPEN_MAX_DIST = 3.5
+local DIR_ORDER = { "s", "e", "n", "w" }
+local trackedTerminals = {}
+
+local function nextDirection(dir)
+    for i = 1, #DIR_ORDER do
+        if DIR_ORDER[i] == dir then
+            return DIR_ORDER[(i % #DIR_ORDER) + 1]
+        end
+    end
+    return "s"
+end
 
 local function isTerminalObject(obj)
     if not obj or not obj.getModData then return false end
@@ -9,9 +19,37 @@ local function isTerminalObject(obj)
     return md ~= nil and md.sn2Terminal == true
 end
 
+local function syncTerminalVisual(termObj)
+    if not termObj or not StorageNetwork2 then return end
+    local sq = termObj:getSquare()
+    if not sq then return end
+    local md = termObj:getModData()
+    local dir = (md and md.sn2Dir) or "s"
+    if md and not md.sn2Dir then
+        md.sn2Dir = dir
+    end
+    local powered = SN2_SquareHasPower(sq)
+    StorageNetwork2.applyTerminalSprite(termObj, dir, powered)
+    trackedTerminals[termObj] = true
+end
+
+local function findTerminalOnSquare(sq)
+    if not sq then return nil end
+    local objs = sq:getObjects()
+    if not objs then return nil end
+    for i = 0, objs:size() - 1 do
+        local cand = objs:get(i)
+        if isTerminalObject(cand) then
+            return cand
+        end
+    end
+    return nil
+end
+
 local function findTerminalInObjects(worldobjects)
     if not worldobjects then return nil end
     local checkedSquares = {}
+    local clickedSquares = {}
     for _, obj in ipairs(worldobjects) do
         if isTerminalObject(obj) then
             return obj
@@ -19,15 +57,19 @@ local function findTerminalInObjects(worldobjects)
         local sq = obj and obj.getSquare and obj:getSquare()
         if sq and not checkedSquares[sq] then
             checkedSquares[sq] = true
-            local objs = sq:getObjects()
-            if objs then
-                for i = 0, objs:size() - 1 do
-                    local cand = objs:get(i)
-                    if isTerminalObject(cand) then
-                        return cand
-                    end
-                end
-            end
+            table.insert(clickedSquares, sq)
+            local hit = findTerminalOnSquare(sq)
+            if hit then return hit end
+        end
+    end
+    -- Tall 128x256 sprites visually cover the tile behind them (x-1, y-1),
+    -- so if the player right-clicks the CRT monitor area, check the foreground tile (x+1, y+1).
+    local cell = getCell()
+    if cell then
+        for _, sq in ipairs(clickedSquares) do
+            local fgSq = cell:getGridSquare(sq:getX() + 1, sq:getY() + 1, sq:getZ())
+            local hit = findTerminalOnSquare(fgSq)
+            if hit then return hit end
         end
     end
     return nil
@@ -35,21 +77,40 @@ end
 
 local function placeTerminalAtSquare(square)
     if not square then return end
+    local powered = SN2_SquareHasPower(square)
+    local spriteName = "appliances_com_01_72"
+    if StorageNetwork2 then
+        StorageNetwork2.ensureSpritesRegistered()
+        spriteName = StorageNetwork2.getTerminalSpriteName("s", powered)
+    end
     local cell = getCell()
-    local obj = IsoThumpable.new(cell, square, TERMINAL_SPRITE, false, nil)
+    local obj = IsoThumpable.new(cell, square, spriteName, false, nil)
     obj:setName("AE2 Virtual Storage Terminal")
     obj:setCanPassThrough(false)
-    obj:setBlockAllTheSquare(false)
+    obj:setBlockAllTheSquare(true)
     obj:setIsThumpable(false)
-    obj:getModData().sn2Terminal = true
+    local md = obj:getModData()
+    md.sn2Terminal = true
+    md.sn2Dir = "s"
     square:AddSpecialObject(obj)
+    syncTerminalVisual(obj)
+    square:RecalcProperties()
     if isClient() and obj.transmitCompleteItemToServer then
         obj:transmitCompleteItemToServer()
     end
 end
 
+local function rotateTerminalObject(termObj)
+    if not termObj then return end
+    local md = termObj:getModData()
+    local curDir = (md and md.sn2Dir) or "s"
+    md.sn2Dir = nextDirection(curDir)
+    syncTerminalVisual(termObj)
+end
+
 local function removeTerminalObject(termObj)
     if not termObj then return end
+    trackedTerminals[termObj] = nil
     if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == termObj then
         SN2TerminalWindow.instance:close()
     end
@@ -62,7 +123,36 @@ local function removeTerminalObject(termObj)
     end
 end
 
+local function onSN2LoadGridsquare(square)
+    if not square then return end
+    local objs = square:getObjects()
+    if not objs then return end
+    for i = 0, objs:size() - 1 do
+        local obj = objs:get(i)
+        if isTerminalObject(obj) then
+            syncTerminalVisual(obj)
+        end
+    end
+end
+
+local function onSN2EveryOneMinute()
+    if not StorageNetwork2 then return end
+    local stale = {}
+    for termObj, _ in pairs(trackedTerminals) do
+        local sq = termObj and termObj.getSquare and termObj:getSquare()
+        if not sq then
+            table.insert(stale, termObj)
+        else
+            syncTerminalVisual(termObj)
+        end
+    end
+    for _, obj in ipairs(stale) do
+        trackedTerminals[obj] = nil
+    end
+end
+
 local function onSN2GameStart()
+    trackedTerminals = {}
     if StorageNetwork2 then
         StorageNetwork2.onGameStart()
     else
@@ -83,6 +173,7 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
 
     local termObj = findTerminalInObjects(worldobjects)
     if termObj then
+        syncTerminalVisual(termObj)
         local sq = termObj:getSquare()
         local powered = SN2_SquareHasPower(sq)
         if powered then
@@ -105,6 +196,10 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             tip.description = getText("UI_SN2_CtxNoPowerTip")
             opt.toolTip = tip
         end
+
+        context:addOption(getText("UI_SN2_CtxRotateTerminal"), termObj, function(targetObj)
+            rotateTerminalObject(targetObj)
+        end)
 
         context:addOption(getText("UI_SN2_CtxRemoveTerminal"), termObj, function(targetObj)
             removeTerminalObject(targetObj)
@@ -272,5 +367,7 @@ end
 
 Events.OnGameStart.Add(onSN2GameStart)
 Events.OnSave.Add(onSN2Save)
+Events.LoadGridsquare.Add(onSN2LoadGridsquare)
+Events.EveryOneMinute.Add(onSN2EveryOneMinute)
 Events.OnFillWorldObjectContextMenu.Add(onSN2FillWorldContextMenu)
 Events.OnFillInventoryObjectContextMenu.Add(onSN2FillInventoryContextMenu)

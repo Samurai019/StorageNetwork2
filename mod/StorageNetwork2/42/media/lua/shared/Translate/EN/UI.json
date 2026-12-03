@@ -47,6 +47,7 @@
     "UI_SN2_CtxOpenTerminalNoPower": "Open AE2 Storage Terminal (No Power)",
     "UI_SN2_CtxNoPowerTip": "Terminal requires electricity (grid power or active generator).",
     "UI_SN2_CtxTooFar": "Too far from terminal. Move closer first.",
+    "UI_SN2_CtxRotateTerminal": "Rotate Terminal",
     "UI_SN2_CtxRemoveTerminal": "Dismantle AE2 Storage Terminal",
     "UI_SN2_CtxDepositOne": "Put into Terminal: %1",
     "UI_SN2_CtxDepositMany": "Put into Terminal (%1 items)",

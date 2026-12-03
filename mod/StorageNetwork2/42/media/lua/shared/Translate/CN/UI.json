@@ -47,6 +47,7 @@
     "UI_SN2_CtxOpenTerminalNoPower": "打开 AE2 虚拟存储终端（未通电）",
     "UI_SN2_CtxNoPowerTip": "终端需要通电才能使用（市政供电或运行中的发电机范围内）。",
     "UI_SN2_CtxTooFar": "距离终端太远，请走近后再打开。",
+    "UI_SN2_CtxRotateTerminal": "旋转终端朝向",
     "UI_SN2_CtxRemoveTerminal": "拆除 AE2 虚拟存储终端",
     "UI_SN2_CtxDepositOne": "放入终端: %1",
     "UI_SN2_CtxDepositMany": "放入终端 (%1 件)",

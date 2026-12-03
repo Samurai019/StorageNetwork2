@@ -41,6 +41,12 @@ Pure Lua storage mods in Project Zomboid struggle with large item counts due to 
   - **Drag-and-Drop Deposit**: Drag items from inventory or nearby containers directly onto the terminal list (with glowing drop highlight) or directly onto the Normal/Fridge tab buttons
   - **Save Format v4**: Stores dual-zone items, unlimited bonuses, trash unlock state, and consumed furniture history (backward-compatible with v1/v2/v3)
 
+- **v0.4.0 — Custom 4-Direction Realistic Terminal Sprites & World Interaction**
+  - **Custom 1993 Retro Mainframe Server Terminal Sprites (`128×256` 2:1 Isometric)**: 8 transparent PNG sprites under `42/media/textures/SN2/` covering all 4 directions (`S / E / N / W`) × Powered ON (luminous teal CRT screen + drive bay LEDs) / Powered OFF (dark unlit CRT glass), grounded with subtle contact shadow
+  - **Java Sprite Registrar (`TerminalSpriteRegistry`)**: Automatically registers all 8 sprites into `IsoSpriteManager` on game start with `solidtrans`, `BlocksPlacement`, and `Facing` properties (blocks character movement and prevents other furniture from stacking on the same tile)
+  - **In-Place 4-Way Rotation & Live Power Visuals**: Right-click terminal to rotate across all 4 directions; automatically switches ON/OFF sprites when grid/generator power changes
+  - **Full-Height Right-Click Picking**: Clicking either the lower drive bays or upper CRT screen area opens the terminal context menu
+
 ### Planned Next (后续计划)
 
 - **Washer & Dryer Module (自动洗涤与烘干模块)**: Absorb washing machine / dryer furniture to clean blood, dirt, and wetness from stored clothing

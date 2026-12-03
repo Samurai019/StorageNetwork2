@@ -7,6 +7,7 @@ import zombie.ZomboidFileSystem;
 import zombie.characters.IsoGameCharacter;
 import zombie.inventory.InventoryItem;
 import zombie.inventory.ItemContainer;
+import zombie.iso.IsoObject;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -44,7 +45,20 @@ public class StorageNetworkAPI {
         return Paths.get(p);
     }
 
+    public static boolean ensureSpritesRegistered() {
+        return TerminalSpriteRegistry.ensureRegistered();
+    }
+
+    public static String getTerminalSpriteName(String dir, boolean powered) {
+        return TerminalSpriteRegistry.spriteName(dir, powered);
+    }
+
+    public static boolean applyTerminalSprite(IsoObject obj, String dir, boolean powered) {
+        return TerminalSpriteRegistry.applyToObject(obj, dir, powered);
+    }
+
     public static boolean onGameStart() {
+        TerminalSpriteRegistry.ensureRegistered();
         VAULT.clear();
         Path path = resolveSavePath();
         if (path == null) {
