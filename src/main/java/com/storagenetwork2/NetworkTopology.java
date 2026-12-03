@@ -377,6 +377,21 @@ public final class NetworkTopology {
             return;
         }
 
+        boolean isEasterEgg = "EASTER_EGG".equalsIgnoreCase(zoneName) || "RANDOM".equalsIgnoreCase(zoneName);
+        if (isEasterEgg) {
+            for (DeviceRef dev : info.allDevices) {
+                int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
+                        ? computeCableMask(dev.square)
+                        : 0;
+                String lightMode = (DeviceSpriteRegistry.TYPE_CRATE.equals(dev.type)
+                        || DeviceSpriteRegistry.TYPE_FRIDGE.equals(dev.type))
+                        ? DeviceSpriteRegistry.LIGHT_RANDOM
+                        : steadyMode;
+                DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, lightMode);
+            }
+            return;
+        }
+
         String targetType = "FRIDGE".equalsIgnoreCase(zoneName)
                 ? DeviceSpriteRegistry.TYPE_FRIDGE
                 : DeviceSpriteRegistry.TYPE_CRATE;

@@ -48,7 +48,8 @@ module Base
         }
         component SpriteConfig
         {
-            isThumpable = false,
+            health = 300,
+            skillBaseHealth = 50,
             OnIsValid = SN2BuildCallbacks.solidOnIsValid,
             OnCreate = SN2BuildCallbacks.onCreate,
             face S
@@ -116,7 +117,8 @@ module Base
         }
         component SpriteConfig
         {
-            isThumpable = false,
+            health = 250,
+            skillBaseHealth = 50,
             OnIsValid = SN2BuildCallbacks.crateOnIsValid,
             OnCreate = SN2BuildCallbacks.onCreate,
             face SINGLE
@@ -160,7 +162,8 @@ module Base
         }
         component SpriteConfig
         {
-            isThumpable = false,
+            health = 300,
+            skillBaseHealth = 50,
             OnIsValid = SN2BuildCallbacks.solidOnIsValid,
             OnCreate = SN2BuildCallbacks.onCreate,
             face S
@@ -226,7 +229,8 @@ module Base
         }
         component SpriteConfig
         {
-            isThumpable = false,
+            health = 300,
+            skillBaseHealth = 50,
             OnIsValid = SN2BuildCallbacks.solidOnIsValid,
             OnCreate = SN2BuildCallbacks.onCreate,
             face S
@@ -292,7 +296,6 @@ module Base
         component SpriteConfig
         {
             isProp = true,
-            isThumpable = false,
             OnIsValid = SN2BuildCallbacks.cableOnIsValid,
             face SINGLE
             {

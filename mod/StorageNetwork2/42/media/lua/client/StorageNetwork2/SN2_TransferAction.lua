@@ -5,6 +5,7 @@ require "TimedActions/ISBaseTimedAction"
 -- ============================================================================
 SN2TransferFlicker = SN2TransferFlicker or {}
 SN2TransferFlicker.activeTerminals = SN2TransferFlicker.activeTerminals or {}
+SN2TransferFlicker.easterEggTerminals = SN2TransferFlicker.easterEggTerminals or {}
 SN2TransferFlicker.tickHooked = SN2TransferFlicker.tickHooked or false
 SN2TransferFlicker.lastPulseMs = SN2TransferFlicker.lastPulseMs or 0
 
@@ -14,10 +15,30 @@ local function hasAnyActiveFlicker()
     for _, v in pairs(SN2TransferFlicker.activeTerminals) do
         if v then return true end
     end
+    for _, v in pairs(SN2TransferFlicker.easterEggTerminals) do
+        if v then return true end
+    end
     return false
 end
 
-local function onSN2FlickerTick()
+local onSN2FlickerTick
+
+local function ensureFlickerTickHooked()
+    if not SN2TransferFlicker.tickHooked then
+        SN2TransferFlicker.lastPulseMs = getTimestampMs()
+        Events.OnTick.Add(onSN2FlickerTick)
+        SN2TransferFlicker.tickHooked = true
+    end
+end
+
+local function unhookFlickerTickIfIdle()
+    if not hasAnyActiveFlicker() and SN2TransferFlicker.tickHooked then
+        Events.OnTick.Remove(onSN2FlickerTick)
+        SN2TransferFlicker.tickHooked = false
+    end
+end
+
+onSN2FlickerTick = function()
     if not StorageNetwork2 then return end
     local now = getTimestampMs()
     if now - SN2TransferFlicker.lastPulseMs < FLICKER_INTERVAL_MS then
@@ -25,53 +46,99 @@ local function onSN2FlickerTick()
     end
     SN2TransferFlicker.lastPulseMs = now
 
-    local stale = {}
+    local targets = {}
+    for termObj, _ in pairs(SN2TransferFlicker.easterEggTerminals) do
+        if SN2TransferFlicker.easterEggTerminals[termObj] == true then
+            targets[termObj] = "EASTER_EGG"
+        end
+    end
     for termObj, zoneName in pairs(SN2TransferFlicker.activeTerminals) do
         if zoneName then
-            local sq = termObj and termObj.getSquare and termObj:getSquare()
-            if sq then
-                StorageNetwork2.pulseNetworkTransferLights(termObj, true, zoneName)
-            else
-                table.insert(stale, termObj)
-            end
+            targets[termObj] = zoneName
+        end
+    end
+
+    local stale = {}
+    for termObj, mode in pairs(targets) do
+        local sq = termObj and termObj.getSquare and termObj:getSquare()
+        if sq then
+            StorageNetwork2.pulseNetworkTransferLights(termObj, true, mode)
+        else
+            table.insert(stale, termObj)
         end
     end
     for _, obj in ipairs(stale) do
         SN2TransferFlicker.activeTerminals[obj] = nil
+        SN2TransferFlicker.easterEggTerminals[obj] = nil
     end
 
-    if not hasAnyActiveFlicker() and SN2TransferFlicker.tickHooked then
-        Events.OnTick.Remove(onSN2FlickerTick)
-        SN2TransferFlicker.tickHooked = false
-    end
+    unhookFlickerTickIfIdle()
 end
 
 function SN2TransferFlicker.isActive(terminalObj)
-    return terminalObj ~= nil and SN2TransferFlicker.activeTerminals[terminalObj] ~= nil
+    return terminalObj ~= nil and (
+        SN2TransferFlicker.activeTerminals[terminalObj] ~= nil
+        or SN2TransferFlicker.easterEggTerminals[terminalObj] == true
+    )
+end
+
+function SN2TransferFlicker.isEasterEggActive(terminalObj)
+    return terminalObj ~= nil and SN2TransferFlicker.easterEggTerminals[terminalObj] == true
+end
+
+function SN2TransferFlicker.stopEasterEgg(terminalObj)
+    if not terminalObj then return end
+    SN2TransferFlicker.easterEggTerminals[terminalObj] = nil
+    if StorageNetwork2 and not SN2TransferFlicker.activeTerminals[terminalObj] then
+        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "")
+    end
+    unhookFlickerTickIfIdle()
+end
+
+function SN2TransferFlicker.toggleEasterEgg(terminalObj)
+    if not terminalObj or not StorageNetwork2 then return false end
+    if SN2TransferFlicker.isEasterEggActive(terminalObj) then
+        SN2TransferFlicker.stopEasterEgg(terminalObj)
+        return false
+    end
+    SN2TransferFlicker.easterEggTerminals[terminalObj] = true
+    ensureFlickerTickHooked()
+    if not SN2TransferFlicker.activeTerminals[terminalObj] then
+        StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, "EASTER_EGG")
+    end
+    return true
+end
+
+function SN2TransferFlicker.resetAll()
+    SN2TransferFlicker.activeTerminals = {}
+    SN2TransferFlicker.easterEggTerminals = {}
+    if SN2TransferFlicker.tickHooked then
+        Events.OnTick.Remove(onSN2FlickerTick)
+        SN2TransferFlicker.tickHooked = false
+    end
 end
 
 function SN2TransferFlicker.acquire(terminalObj, zoneName)
     if not terminalObj or not StorageNetwork2 then return end
     local z = zoneName or "NORMAL"
     SN2TransferFlicker.activeTerminals[terminalObj] = z
-    if not SN2TransferFlicker.tickHooked then
-        SN2TransferFlicker.lastPulseMs = getTimestampMs()
-        Events.OnTick.Add(onSN2FlickerTick)
-        SN2TransferFlicker.tickHooked = true
-    end
+    ensureFlickerTickHooked()
     StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, z)
 end
 
 function SN2TransferFlicker.releaseAll(terminalObj)
     if not terminalObj then return end
     SN2TransferFlicker.activeTerminals[terminalObj] = nil
+    if SN2TransferFlicker.easterEggTerminals[terminalObj] == true then
+        if StorageNetwork2 then
+            StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, "EASTER_EGG")
+        end
+        return
+    end
     if StorageNetwork2 then
         StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "")
     end
-    if not hasAnyActiveFlicker() and SN2TransferFlicker.tickHooked then
-        Events.OnTick.Remove(onSN2FlickerTick)
-        SN2TransferFlicker.tickHooked = false
-    end
+    unhookFlickerTickIfIdle()
 end
 
 function SN2TransferFlicker.releaseIfIdle(character, terminalObj, finishingAction)

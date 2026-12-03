@@ -56,6 +56,8 @@
     "UI_SN2_CtxTooFar": "Too far from terminal. Move closer first.",
     "UI_SN2_CtxDebugMenu": "[SN2 Debug] Storage Network Devices",
     "UI_SN2_CtxSpawnItems": "Give Smart Device Items to Inventory",
+    "UI_SN2_CtxStartRandomFlicker": "Easter Egg: Start Random Flicker",
+    "UI_SN2_CtxStopRandomFlicker": "Easter Egg: Stop Random Flicker",
     "UI_SN2_SpawnItemsDone": "Added smart device items to inventory. Use the vanilla Moveables tool to place, pick up, or rotate.",
     "UI_SN2_CtxPlaceTerminal": "Place: Storage Terminal (Host)",
     "UI_SN2_CtxPlaceCrate": "Place: Smart Crate (+80 Normal)",

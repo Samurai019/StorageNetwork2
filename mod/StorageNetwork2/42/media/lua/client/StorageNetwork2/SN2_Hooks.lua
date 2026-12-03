@@ -92,11 +92,13 @@ local function initSN2ObjectMetadata(obj, deviceType, dir)
     local md = obj:getModData()
     md.sn2Type = deviceType
     md.sn2Dir = dir or md.sn2Dir or "s"
-    if instanceof(obj, "IsoThumpable") then
-        obj:setIsThumpable(false)
-        if DEVICE_META[deviceType].solid then
-            obj:setCanPassThrough(false)
-            obj:setBlockAllTheSquare(true)
+    if instanceof(obj, "IsoThumpable") and DEVICE_META[deviceType].solid then
+        obj:setIsThumpable(true)
+        obj:setCanPassThrough(false)
+        obj:setBlockAllTheSquare(true)
+        if obj:getMaxHealth() <= 0 then
+            obj:setMaxHealth(300)
+            obj:setHealth(300)
         end
     end
     if deviceType == "TERMINAL" then
@@ -234,6 +236,11 @@ local function placeDeviceAtSquare(player, square, deviceType)
     if meta.solid then
         obj = IsoThumpable.new(cell, square, spriteName, false, nil)
         obj:setName(meta.displayName)
+        obj:setMaxHealth(300)
+        obj:setHealth(300)
+        obj:setThumpDmg(1)
+        obj:setIsThumpable(true)
+        obj:setHoppable(false)
         initSN2ObjectMetadata(obj, deviceType, "s")
         if crateYOffset > 0 and obj.setRenderYOffset then
             obj:setRenderYOffset(crateYOffset)
@@ -247,6 +254,7 @@ local function placeDeviceAtSquare(player, square, deviceType)
     end
 
     square:RecalcProperties()
+    square:RecalcAllWithNeighbours(true)
     StorageNetwork2.refreshNetworkAtSquare(square)
 
     if isClient() and obj.transmitCompleteItemToServer then
@@ -276,6 +284,9 @@ local function removeDeviceObject(player, devObj)
             return
         end
         trackedTerminals[devObj] = nil
+        if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
+            SN2TransferFlicker.stopEasterEgg(devObj)
+        end
         if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == devObj then
             SN2TerminalWindow.instance:close()
         end
@@ -291,6 +302,7 @@ local function removeDeviceObject(player, devObj)
         end
         sq:RemoveTileObject(devObj)
         sq:RecalcProperties()
+        sq:RecalcAllWithNeighbours(true)
         if StorageNetwork2 then
             StorageNetwork2.refreshNetworkAtSquare(sq)
         end
@@ -403,6 +415,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return nil
             end
             trackedTerminals[_object] = nil
+            if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
+                SN2TransferFlicker.stopEasterEgg(_object)
+            end
             if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
                 SN2TerminalWindow.instance:close()
             end
@@ -435,7 +450,6 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                     end
                 end
             end
-            _square:RecalcProperties()
             if StorageNetwork2 then
                 StorageNetwork2.refreshNetworkAtSquare(_square)
             end
@@ -496,6 +510,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return 0
             end
             trackedTerminals[_object] = nil
+            if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
+                SN2TransferFlicker.stopEasterEgg(_object)
+            end
             if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
                 SN2TerminalWindow.instance:close()
             end
@@ -563,11 +580,8 @@ function SN2BuildCallbacks.onCreate(params)
         obj:setName(DEVICE_META[devType].displayName)
         initSN2ObjectMetadata(obj, devType, devDir or "s")
         local sq = obj:getSquare()
-        if sq then
-            sq:RecalcProperties()
-            if StorageNetwork2 then
-                StorageNetwork2.refreshNetworkAtSquare(sq)
-            end
+        if sq and StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(sq)
         end
     end
     return nil
@@ -625,6 +639,9 @@ end
 
 local function onSN2GameStart()
     trackedTerminals = {}
+    if SN2TransferFlicker and SN2TransferFlicker.resetAll then
+        SN2TransferFlicker.resetAll()
+    end
     if StorageNetwork2 then
         StorageNetwork2.onGameStart()
     else
@@ -693,6 +710,14 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
         subMenu:addOption(getText("UI_SN2_CtxSpawnItems"), player, function(p)
             spawnTestItemsToPlayer(p)
         end)
+
+        if solidObj and solidType == "TERMINAL" and SN2TransferFlicker then
+            local eggOn = SN2TransferFlicker.isEasterEggActive(solidObj)
+            local eggLabel = eggOn and getText("UI_SN2_CtxStopRandomFlicker") or getText("UI_SN2_CtxStartRandomFlicker")
+            subMenu:addOption(eggLabel, solidObj, function(obj)
+                SN2TransferFlicker.toggleEasterEgg(obj)
+            end)
+        end
 
         if targetSq then
             subMenu:addOption(getText("UI_SN2_CtxPlaceTerminal"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "TERMINAL") end)

@@ -6,3 +6,5 @@ require=\ZombieBuddy
 javaJarFile=media/java/StorageNetwork2.jar
 javaPkgName=com.storagenetwork2
 ZBVersionMin=2.0.0
+pack=SN2_Devices
+tiledef=sn2_devices 7421

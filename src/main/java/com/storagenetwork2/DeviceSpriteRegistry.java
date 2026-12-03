@@ -1,10 +1,6 @@
 package com.storagenetwork2;
 
-import zombie.core.TilePropertyAliasMap;
 import zombie.core.properties.PropertyContainer;
-import zombie.core.textures.Texture;
-import zombie.core.textures.TexturePackPage;
-import zombie.entity.components.spriteconfig.SpriteConfigManager;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 import zombie.iso.SpriteDetails.IsoFlagType;
@@ -14,12 +10,13 @@ import zombie.iso.sprite.IsoSpriteManager;
 import zombie.tileDepth.TileDepthTexture;
 import zombie.tileDepth.TileDepthTextureManager;
 
+import java.util.concurrent.ThreadLocalRandom;
+
 /**
- * Registers all custom 128x256 isometric sprites and LED overlay masks for StorageNetwork2's
- * 5 smart network devices (Terminal, Crate, Fridge, Incinerator, Cable) under canonical
- * B42 Moveables sheet names {@code sn2_devices_01_<ID>} so native Pickup/Place/Rotate,
- * vertical crate stacking, tile placement blocking, and Moveables preview icons all work
- * cleanly alongside dynamic RGB overlay lights.
+ * Resolves sprite names and applies dynamic RGB LED overlays for StorageNetwork2's
+ * 5 smart network devices. All base sprites, Moveables properties, CanScrap rules,
+ * occlusion flags, and B42 depth assignments are loaded natively by the game engine from
+ * {@code SN2_Devices.pack}, {@code sn2_devices.tiles}, and {@code common/media/tileDepthTextureAssignments.txt}.
  */
 public final class DeviceSpriteRegistry {
 
@@ -34,19 +31,25 @@ public final class DeviceSpriteRegistry {
     public static final String LIGHT_RED = "RED";
     public static final String LIGHT_BLUE_BRIGHT = "BLUE_BRIGHT";
     public static final String LIGHT_BLUE_DIM = "BLUE_DIM";
+    public static final String LIGHT_RANDOM = "RANDOM";
+
+    private static final float[][] RANDOM_LED_PALETTE = {
+            { 0.16f, 1.00f, 0.42f }, // neon green
+            { 0.20f, 0.76f, 1.00f }, // cyber blue
+            { 0.05f, 1.00f, 0.92f }, // cyan
+            { 1.00f, 0.88f, 0.14f }, // amber yellow
+            { 1.00f, 0.48f, 0.08f }, // neon orange
+            { 1.00f, 0.18f, 0.82f }, // magenta pink
+            { 0.68f, 0.25f, 1.00f }, // electric purple
+            { 1.00f, 0.16f, 0.22f }, // crimson red
+            { 0.92f, 0.96f, 1.00f }, // ice white
+    };
 
     public static final String SHEET_PREFIX = "sn2_devices_01_";
+    public static final String LED_SHEET_PREFIX = "sn2_led_01_";
 
     private static final String[] DIRS = { "s", "e", "n", "w" };
-    private static final String[] TERM_STATES = { "on", "off" };
-    private static final String[] BUILD_ENTITY_NAMES = {
-            "SN2_SmartTerminal",
-            "SN2_SmartCrate",
-            "SN2_SmartFridge",
-            "SN2_SmartIncinerator",
-            "SN2_SmartCable"
-    };
-    private static boolean registered = false;
+    private static boolean verified = false;
 
     private DeviceSpriteRegistry() {}
 
@@ -117,240 +120,58 @@ public final class DeviceSpriteRegistry {
         return "";
     }
 
-    public static String baseSpriteName(String type, String dir, int cableMask) {
+    private static int slotId(String type, String dir, int cableMask) {
         String t = normalizeType(type);
         int idx = dirIndex(dir);
         switch (t) {
-            case TYPE_TERMINAL:
-                return SHEET_PREFIX + idx; // 0..3
             case TYPE_CRATE:
-                return SHEET_PREFIX + "4";
+                return 4;
             case TYPE_FRIDGE:
-                return SHEET_PREFIX + (8 + idx); // 8..11
+                return 8 + idx;
             case TYPE_INCINERATOR:
-                return SHEET_PREFIX + (12 + idx); // 12..15
+                return 12 + idx;
             case TYPE_CABLE:
-                int m = Math.max(0, Math.min(15, cableMask));
-                return SHEET_PREFIX + (16 + m); // 16..31
+                return 16 + Math.max(0, Math.min(15, cableMask));
+            case TYPE_TERMINAL:
             default:
-                return SHEET_PREFIX + "0";
+                return idx;
         }
+    }
+
+    public static String baseSpriteName(String type, String dir, int cableMask) {
+        return SHEET_PREFIX + slotId(type, dir, cableMask);
     }
 
     public static String ledSpriteName(String type, String dir, int cableMask) {
-        String t = normalizeType(type);
-        String d = normalizeDir(dir);
-        switch (t) {
-            case TYPE_TERMINAL:
-                return "sn2_term_" + d + "_led";
-            case TYPE_CRATE:
-                return "sn2_crate_led";
-            case TYPE_FRIDGE:
-                return "sn2_fridge_" + d + "_led";
-            case TYPE_INCINERATOR:
-                return "sn2_incin_" + d + "_led";
-            case TYPE_CABLE:
-                int m = Math.max(0, Math.min(15, cableMask));
-                return "sn2_cable_" + m + "_led";
-            default:
-                return "sn2_term_" + d + "_led";
-        }
+        return LED_SHEET_PREFIX + slotId(type, dir, cableMask);
     }
 
-    private static void ensureAliasValue(String key, String value) {
-        if (key == null || value == null) return;
-        TilePropertyAliasMap aliasMap = TilePropertyAliasMap.instance;
-        if (aliasMap != null) {
-            int propId = aliasMap.getIDFromPropertyName(key);
-            if (propId >= 0 && propId < aliasMap.properties.size()) {
-                TilePropertyAliasMap.TileProperty tp = aliasMap.properties.get(propId);
-                if (tp != null && !tp.possibleValues.isEmpty() && !tp.idMap.containsKey(value)) {
-                    int newIdx = tp.possibleValues.size();
-                    tp.possibleValues.add(value);
-                    tp.idMap.put(value, newIdx);
+    private static void ensureCrateDepthFallback(IsoSpriteManager mgr) {
+        IsoSprite crateBase = mgr.getSprite(SHEET_PREFIX + "4");
+        if (crateBase != null && crateBase.depthTexture != null && !crateBase.depthTexture.isEmpty()) {
+            return;
+        }
+        TileDepthTexture depth = null;
+        IsoSprite vanillaCrate = mgr.getSprite("carpentry_01_16");
+        if (vanillaCrate != null && vanillaCrate.depthTexture != null && !vanillaCrate.depthTexture.isEmpty()) {
+            depth = vanillaCrate.depthTexture;
+        } else {
+            try {
+                TileDepthTexture t = TileDepthTextureManager.getInstance().getTextureFromTileName("carpentry_01_16");
+                if (t != null && !t.isEmpty()) {
+                    depth = t;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (depth != null) {
+            for (String sprName : new String[] { SHEET_PREFIX + "4", LED_SHEET_PREFIX + "4" }) {
+                IsoSprite spr = mgr.getSprite(sprName);
+                if (spr != null && (spr.depthTexture == null || spr.depthTexture.isEmpty())) {
+                    spr.depthTexture = depth;
                 }
             }
         }
-    }
-
-    private static void setTileProperty(PropertyContainer props, String key, String value) {
-        if (props == null || key == null) return;
-        String val = (value != null) ? value : "";
-        ensureAliasValue(key, val);
-        props.set(key, val);
-    }
-
-    private static boolean isBuildEntitiesReady() {
-        for (String name : BUILD_ENTITY_NAMES) {
-            if (SpriteConfigManager.GetObjectInfo(name) == null) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isAliasMapReady() {
-        TilePropertyAliasMap aliasMap = TilePropertyAliasMap.instance;
-        if (aliasMap == null) return false;
-        int customItemId = aliasMap.getIDFromPropertyName("CustomItem");
-        if (customItemId < 0 || customItemId >= aliasMap.properties.size()) {
-            return false;
-        }
-        TilePropertyAliasMap.TileProperty tp = aliasMap.properties.get(customItemId);
-        return tp != null && tp.idMap.containsKey("StorageNetwork2.SmartTerminal");
-    }
-
-    private static boolean isTileDefinitionsLoaded() {
-        TilePropertyAliasMap aliasMap = TilePropertyAliasMap.instance;
-        return aliasMap != null && aliasMap.getIDFromPropertyName("CustomItem") >= 0;
-    }
-
-    private static TileDepthTexture resolveCrateDepthTexture(IsoSpriteManager mgr) {
-        if (mgr != null) {
-            IsoSprite vanillaCrate = mgr.getSprite("carpentry_01_16");
-            if (vanillaCrate != null && vanillaCrate.depthTexture != null && !vanillaCrate.depthTexture.isEmpty()) {
-                return vanillaCrate.depthTexture;
-            }
-        }
-        try {
-            TileDepthTexture t = TileDepthTextureManager.getInstance().getTextureFromTileName("carpentry_01_16");
-            if (t != null && !t.isEmpty()) {
-                return t;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static boolean isCrateDepthAttached(IsoSpriteManager mgr) {
-        if (mgr == null) return true;
-        IsoSprite crateSpr = mgr.getSprite(SHEET_PREFIX + "4");
-        if (crateSpr != null && crateSpr.depthTexture != null && !crateSpr.depthTexture.isEmpty()) {
-            return true;
-        }
-        return resolveCrateDepthTexture(mgr) == null;
-    }
-
-    private static void registerTextureAlias(String spriteName, Texture tex) {
-        if (spriteName == null || tex == null) return;
-        Texture.nullTextures.remove(spriteName);
-        TexturePackPage.subTextureMap.put(spriteName, tex);
-    }
-
-    private static boolean registerOverlaySprite(IsoSpriteManager mgr, String name, String pngName, boolean floorCable) {
-        String texPath = "media/textures/SN2/" + pngName;
-        IsoSprite sprite = mgr.getSprite(name);
-        if (sprite == null) {
-            sprite = mgr.AddSprite(name);
-        }
-        if (sprite == null) {
-            return false;
-        }
-        sprite.setName(name);
-        sprite.LoadFramesNoDirPageSimple(texPath);
-        Texture tex = sprite.LoadSingleTexture(texPath);
-        registerTextureAlias(name, tex);
-
-        PropertyContainer props = sprite.getProperties();
-        if (floorCable) {
-            sprite.attachedFloor = true;
-            if (props != null) {
-                props.set(IsoFlagType.attachedFloor);
-                props.set(IsoFlagType.FloorOverlay);
-                props.CreateKeySet();
-            }
-        } else if (props != null) {
-            props.CreateKeySet();
-        }
-        if (tex == null) {
-            System.err.println("[StorageNetwork2] Failed to load texture: " + texPath);
-            return false;
-        }
-        return true;
-    }
-
-    private static boolean registerMoveableSprite(
-            IsoSpriteManager mgr,
-            int spriteId,
-            String pngName,
-            String customItem,
-            String customName,
-            String pickUpWeight,
-            boolean solidDevice,
-            boolean floorCable,
-            boolean stackableCrate,
-            int dirIdx,
-            int dirGroupBaseId,
-            String scrapMaterial,
-            String scrapMaterial2,
-            String scrapSize
-    ) {
-        String name = SHEET_PREFIX + spriteId;
-        String texPath = "media/textures/SN2/" + pngName;
-        IsoSprite sprite = mgr.getSprite(name);
-        if (sprite == null) {
-            sprite = mgr.AddSprite(name);
-        }
-        if (sprite == null) {
-            return false;
-        }
-        sprite.setName(name);
-        sprite.LoadFramesNoDirPageSimple(texPath);
-        Texture tex = sprite.LoadSingleTexture(texPath);
-        registerTextureAlias(name, tex);
-
-        PropertyContainer props = sprite.getProperties();
-        if (props != null) {
-            setTileProperty(props, "IsMoveAble", "");
-            setTileProperty(props, "CustomItem", customItem);
-            setTileProperty(props, "GroupName", "SN2");
-            setTileProperty(props, "CustomName", customName);
-            setTileProperty(props, "PickUpWeight", pickUpWeight);
-            setTileProperty(props, "PickUpLevel", "0");
-
-            if (floorCable) {
-                sprite.attachedFloor = true;
-                setTileProperty(props, "MoveType", "FloorRug");
-                props.set(IsoFlagType.attachedFloor);
-                props.set(IsoFlagType.FloorOverlay);
-            } else if (solidDevice) {
-                setTileProperty(props, "MoveType", "Object");
-                props.set(IsoFlagType.solidtrans);
-                setTileProperty(props, "BlocksPlacement", "");
-                if (stackableCrate) {
-                    setTileProperty(props, "IsTable", "");
-                    setTileProperty(props, "IsStackable", "");
-                    setTileProperty(props, "Surface", "32");
-                } else {
-                    setTileProperty(props, "IsHigh", "");
-                }
-            }
-
-            if (dirIdx >= 0 && dirGroupBaseId >= 0) {
-                setTileProperty(props, "Facing", DIRS[dirIdx].toUpperCase());
-                setTileProperty(props, "Soffset", String.valueOf(dirGroupBaseId - spriteId));
-                setTileProperty(props, "Eoffset", String.valueOf(dirGroupBaseId + 1 - spriteId));
-                setTileProperty(props, "Noffset", String.valueOf(dirGroupBaseId + 2 - spriteId));
-                setTileProperty(props, "Woffset", String.valueOf(dirGroupBaseId + 3 - spriteId));
-            }
-            if (scrapMaterial != null && !scrapMaterial.isEmpty()) {
-                setTileProperty(props, "CanScrap", "");
-                setTileProperty(props, "Material", scrapMaterial);
-                if (scrapMaterial2 != null && !scrapMaterial2.isEmpty()) {
-                    setTileProperty(props, "Material2", scrapMaterial2);
-                }
-                if (scrapSize != null && !scrapSize.isEmpty()) {
-                    setTileProperty(props, "ScrapSize", scrapSize);
-                }
-            }
-            props.CreateKeySet();
-        }
-
-        if (tex == null) {
-            System.err.println("[StorageNetwork2] Failed to load texture: " + texPath);
-            return false;
-        }
-        return true;
     }
 
     public static synchronized boolean ensureRegistered() {
@@ -358,97 +179,39 @@ public final class DeviceSpriteRegistry {
         if (mgr == null) {
             return false;
         }
-        if (registered && isAliasMapReady() && isCrateDepthAttached(mgr) && isBuildEntitiesReady()) {
+        if (verified) {
             return true;
         }
-        boolean allOk = true;
-
-        // 1) Canonical Moveables sprites (sn2_devices_01_0..31)
-        for (int i = 0; i < 4; i++) {
-            String d = DIRS[i];
-            allOk &= registerMoveableSprite(
-                    mgr, i, "sn2_term_" + d + "_off.png",
-                    "StorageNetwork2.SmartTerminal", "Storage Terminal", "200",
-                    true, false, false, i, 0,
-                    "Electric", "MetalPlates", "Large"
-            );
-            allOk &= registerMoveableSprite(
-                    mgr, 8 + i, "sn2_fridge_" + d + "_base.png",
-                    "StorageNetwork2.SmartFridge", "Smart Fridge", "200",
-                    true, false, false, i, 8,
-                    "Fridge", "Electric", "Large"
-            );
-            allOk &= registerMoveableSprite(
-                    mgr, 12 + i, "sn2_incin_" + d + "_base.png",
-                    "StorageNetwork2.SmartIncinerator", "Smart Incinerator", "150",
-                    true, false, false, i, 12,
-                    "MetalPlates", "Electric", "Medium"
-            );
+        IsoSprite baseProbe = mgr.getSprite(SHEET_PREFIX + "0");
+        IsoSprite ledProbe = mgr.getSprite(LED_SHEET_PREFIX + "0");
+        if (baseProbe == null || ledProbe == null) {
+            return false;
         }
 
-        allOk &= registerMoveableSprite(
-                mgr, 4, "sn2_crate_base.png",
-                "StorageNetwork2.SmartCrate", "Smart Crate", "100",
-                true, false, true, -1, -1,
-                "SmallMetalPlates", "Electric", "Medium"
+        ensureCrateDepthFallback(mgr);
+        IsoSprite crateSpr = mgr.getSprite(SHEET_PREFIX + "4");
+        boolean hasDepth = crateSpr != null && crateSpr.depthTexture != null && !crateSpr.depthTexture.isEmpty();
+        if (!hasDepth) {
+            return false;
+        }
+
+        int[] solidSlots = { 0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15 };
+        for (int sid : solidSlots) {
+            IsoSprite spr = mgr.getSprite(SHEET_PREFIX + sid);
+            PropertyContainer props = (spr != null) ? spr.getProperties() : null;
+            if (spr == null || !spr.solidTrans || props == null || !props.has(IsoFlagType.solidtrans)) {
+                System.err.println(
+                        "[StorageNetwork2] WARNING: solid slot " + SHEET_PREFIX + sid
+                                + " missing solidTrans / IsoFlagType.solidtrans"
+                );
+            }
+        }
+
+        verified = true;
+        System.out.println(
+                "[StorageNetwork2] Verified native tilepack sprites (sn2_devices_01_0..31 & sn2_led_01_0..31), crateDepth=true"
         );
-
-        for (int mask = 0; mask < 16; mask++) {
-            allOk &= registerMoveableSprite(
-                    mgr, 16 + mask, "sn2_cable_" + mask + "_base.png",
-                    "StorageNetwork2.SmartCable", "Smart Cable", "10",
-                    false, true, false, -1, -1,
-                    "Electric", null, "Small"
-            );
-        }
-
-        // 2) LED Overlay Masks
-        for (String d : DIRS) {
-            allOk &= registerOverlaySprite(mgr, "sn2_term_" + d + "_led", "sn2_term_" + d + "_led.png", false);
-            allOk &= registerOverlaySprite(mgr, "sn2_fridge_" + d + "_led", "sn2_fridge_" + d + "_led.png", false);
-            allOk &= registerOverlaySprite(mgr, "sn2_incin_" + d + "_led", "sn2_incin_" + d + "_led.png", false);
-        }
-        allOk &= registerOverlaySprite(mgr, "sn2_crate_led", "sn2_crate_led.png", false);
-        for (int mask = 0; mask < 16; mask++) {
-            allOk &= registerOverlaySprite(mgr, "sn2_cable_" + mask + "_led", "sn2_cable_" + mask + "_led.png", true);
-        }
-
-        // 3) Legacy non-sheet aliases for backward save compatibility
-        for (String d : DIRS) {
-            for (String st : TERM_STATES) {
-                allOk &= registerOverlaySprite(mgr, "sn2_term_" + d + "_" + st, "sn2_term_" + d + "_" + st + ".png", false);
-            }
-            allOk &= registerOverlaySprite(mgr, "sn2_fridge_" + d + "_base", "sn2_fridge_" + d + "_base.png", false);
-            allOk &= registerOverlaySprite(mgr, "sn2_incin_" + d + "_base", "sn2_incin_" + d + "_base.png", false);
-        }
-        allOk &= registerOverlaySprite(mgr, "sn2_crate_base", "sn2_crate_base.png", false);
-        for (int mask = 0; mask < 16; mask++) {
-            allOk &= registerOverlaySprite(mgr, "sn2_cable_" + mask + "_base", "sn2_cable_" + mask + "_base.png", true);
-        }
-
-        // Only mark fully registered once tile definitions have populated TilePropertyAliasMap
-        TileDepthTexture crateDepth = resolveCrateDepthTexture(mgr);
-        if (crateDepth != null) {
-            for (String crateSprName : new String[] { SHEET_PREFIX + "4", "sn2_crate_led", "sn2_crate_base" }) {
-                IsoSprite spr = mgr.getSprite(crateSprName);
-                if (spr != null) {
-                    spr.depthTexture = crateDepth;
-                }
-            }
-        }
-
-        if (isTileDefinitionsLoaded() && isAliasMapReady() && !isBuildEntitiesReady()) {
-            for (String entityName : BUILD_ENTITY_NAMES) {
-                ensureAliasValue("EntityScriptName", entityName);
-            }
-            SpriteConfigManager.InitScriptsPostTileDef();
-        }
-
-        registered = allOk && isTileDefinitionsLoaded() && isAliasMapReady() && isBuildEntitiesReady();
-        if (registered) {
-            System.out.println("[StorageNetwork2] Registered all Moveables device sprites (sn2_devices_01_0..31), aliases, depth=" + (crateDepth != null) + ", buildEntities=" + isBuildEntitiesReady() + ", and LED masks.");
-        }
-        return allOk;
+        return true;
     }
 
     public static boolean applyDeviceVisual(
@@ -459,8 +222,7 @@ public final class DeviceSpriteRegistry {
             String lightMode
     ) {
         if (obj == null) return false;
-        IsoSpriteManager mgr = IsoSpriteManager.instance;
-        if (!registered || !isAliasMapReady() || !isCrateDepthAttached(mgr)) {
+        if (!verified) {
             ensureRegistered();
         }
 
@@ -469,19 +231,19 @@ public final class DeviceSpriteRegistry {
         String baseName = baseSpriteName(normType, dir, cableMask);
         IsoSprite baseSprite = IsoSpriteManager.instance.getSprite(baseName);
         if (baseSprite == null) {
-            ensureRegistered();
-            baseSprite = IsoSpriteManager.instance.getSprite(baseName);
-        }
-        if (baseSprite == null) {
             return false;
         }
 
         boolean needsSquareRecalc = false;
         if (!isCable && obj instanceof IsoThumpable th) {
-            if (!th.isBlockAllTheSquare() || th.isCanPassThrough() || th.isThumpable()) {
+            if (!th.isBlockAllTheSquare() || th.isCanPassThrough() || !th.isThumpable()) {
                 th.setCanPassThrough(false);
                 th.setBlockAllTheSquare(true);
-                th.setIsThumpable(false);
+                th.setIsThumpable(true);
+                if (th.getMaxHealth() <= 0) {
+                    th.setMaxHealth(300);
+                    th.setHealth(300);
+                }
                 needsSquareRecalc = true;
             }
         }
@@ -498,6 +260,7 @@ public final class DeviceSpriteRegistry {
             IsoGridSquare sq = obj.getSquare();
             if (sq != null) {
                 sq.RecalcProperties();
+                sq.RecalcAllWithNeighbours(true);
             }
         }
         return true;
@@ -519,7 +282,7 @@ public final class DeviceSpriteRegistry {
 
         String ledName = ledSpriteName(type, dir, cableMask);
         if (IsoSpriteManager.instance.getSprite(ledName) == null) {
-            ensureRegistered();
+            return;
         }
 
         float r, g, b, a;
@@ -542,6 +305,17 @@ public final class DeviceSpriteRegistry {
                 b = 0.48f;
                 a = 0.85f;
                 break;
+            case LIGHT_RANDOM: {
+                ThreadLocalRandom rng = ThreadLocalRandom.current();
+                float[] rgb = RANDOM_LED_PALETTE[rng.nextInt(RANDOM_LED_PALETTE.length)];
+                boolean dim = rng.nextInt(100) < 22;
+                float scale = dim ? 0.30f : 1.0f;
+                r = rgb[0] * scale;
+                g = rgb[1] * scale;
+                b = rgb[2] * scale;
+                a = dim ? 0.85f : 1.0f;
+                break;
+            }
             case LIGHT_GREEN:
             default:
                 r = 0.16f;

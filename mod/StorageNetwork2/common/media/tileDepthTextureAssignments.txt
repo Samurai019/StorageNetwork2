@@ -1,0 +1,6 @@
+tileDepthTextureAssignments
+{
+    VERSION = 1,
+    sn2_devices_01_4 = carpentry_01_16,
+    sn2_led_01_4 = carpentry_01_16,
+}
