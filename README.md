@@ -32,10 +32,19 @@ Pure Lua storage mods in Project Zomboid struggle with large item counts due to 
     - `Lv.2` Freezer: zero food decay (syncs `lastAged` on withdraw)
   - **Trash Module**: Unlocks a red **`删除选中`** button in the terminal with native Yes/No confirmation modal (`ISModalDialog`) for permanent deletion
 
+- **v0.3.0 — Furniture Absorption Upgrades, Dual Zones & Drag-and-Drop**
+  - **Unlimited Furniture-Based Capacity Upgrades (`FurnitureAnalyzer`)**: Automatically inspects `Moveable` furniture sprite properties (`IsoSpriteManager` + `PropertyContainer`) to work with both vanilla and modded furniture
+  - **Normal Storage Zone**: Base `100` capacity + unlimited `50%` capacity expansion by consuming ordinary container furniture from inventory (neutral dark UI theme, ambient decay)
+  - **Dedicated Fridge Zone Tab**: Base `0` capacity + unlimited `50%` capacity expansion by consuming fridge/freezer furniture (`ContainerCapacity + FreezerCapacity`, with vanilla `15` default fallback); exclusive ice-blue UI theme; settles spoilage strictly using B42 sandbox `FridgeFactor × FoodRotSpeed` (removed separate freezer tier)
+  - **Trash Module**: Consuming 1 trash bin furniture permanently unlocks the red **`删除选中`** button with Yes/No confirmation modal (`ISModalDialog`)
+  - **Upgrade Info Panel**: Displays Normal/Fridge capacities, human-readable sandbox preservation effectiveness (e.g. `永不腐坏` / `正常 · 腐烂速度 20%`), scrollable log of all consumed furniture, and unlock guide
+  - **Drag-and-Drop Deposit**: Drag items from inventory or nearby containers directly onto the terminal list (with glowing drop highlight) or directly onto the Normal/Fridge tab buttons
+  - **Save Format v4**: Stores dual-zone items, unlimited bonuses, trash unlock state, and consumed furniture history (backward-compatible with v1/v2/v3)
+
 ### Planned Next (后续计划)
 
-- **Washer & Dryer Module (自动洗涤与烘干模块)**: Time-based automatic blood, dirt, and wetness removal for stored clothing
-- **Formal Crafting & Upgrade Recipes**: Replace test placement & 1-nail test upgrades with balanced survival crafting recipes and dedicated upgrade items/components
+- **Washer & Dryer Module (自动洗涤与烘干模块)**: Absorb washing machine / dryer furniture to clean blood, dirt, and wetness from stored clothing
+- **Formal Terminal Crafting**: Replace test placement menu with survival crafting recipe for the terminal furniture
 - **Optional Future Extensions**: Power consumption / generator load, wireless range upgrade, crafting table integration, multiplayer sync
 
 ---

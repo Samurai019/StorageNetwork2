@@ -110,7 +110,6 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             removeTerminalObject(targetObj)
         end)
     else
-        -- Allow placing a test terminal furniture on clicked square
         local firstObj = worldobjects and worldobjects[1]
         local sq = firstObj and firstObj.getSquare and firstObj:getSquare()
         if sq then
@@ -122,9 +121,10 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
 end
 
 local function onSN2FillInventoryContextMenu(playerNum, context, items)
-    -- Only show "Put into Terminal" when the terminal UI is currently open
+    -- Only show deposit / furniture-upgrade options when the terminal UI is currently open
     if not StorageNetwork2 then return end
-    if not (SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible()) then
+    local termWin = SN2TerminalWindow.instance
+    if not (termWin and termWin:getIsVisible()) then
         return
     end
 
@@ -134,52 +134,140 @@ local function onSN2FillInventoryContextMenu(playerNum, context, items)
     local unwrapped = ISInventoryPane.getActualItems(items)
     if not unwrapped or #unwrapped == 0 then return end
 
-    local eligible = {}
+    local eligibleDeposit = {}
+    local eligibleUpgrades = {}
+
     for _, item in ipairs(unwrapped) do
         if item and not player:isEquipped(item) and not player:isAttachedItem(item) then
-            table.insert(eligible, item)
-        end
-    end
-    if #eligible == 0 then return end
-
-    local label = (#eligible == 1)
-        and getText("UI_SN2_CtxDepositOne", tostring(eligible[1]:getDisplayName()))
-        or getText("UI_SN2_CtxDepositMany", tostring(#eligible))
-
-    context:addOption(label, eligible, function(list)
-        local deposited = 0
-        local rejectedOverweight = 0
-        local lastWeightStr = ""
-        for _, it in ipairs(list) do
-            local container = it:getContainer()
-            if container then
-                local res = StorageNetwork2.depositItem(player, container, it)
-                if res and res.ok then
-                    deposited = deposited + 1
-                elseif res and res.reason == "OVERWEIGHT" then
-                    rejectedOverweight = rejectedOverweight + 1
-                    lastWeightStr = string.format("%.2f / %.0f kg", res.currentWeight or 0, res.maxWeight or 100)
-                end
+            table.insert(eligibleDeposit, item)
+            local info = StorageNetwork2.inspectFurnitureUpgrade(item)
+            if info and info.eligible then
+                table.insert(eligibleUpgrades, { item = item, info = info })
             end
         end
+    end
 
-        if deposited > 0 then
-            StorageNetwork2.save()
+    -- 1) Deposit into active zone (Normal or Fridge)
+    if #eligibleDeposit > 0 then
+        local activeZone = termWin:getActiveZone()
+        local label
+        if activeZone == "FRIDGE" then
+            label = (#eligibleDeposit == 1)
+                and getText("UI_SN2_CtxDepositFridgeOne", tostring(eligibleDeposit[1]:getDisplayName()))
+                or getText("UI_SN2_CtxDepositFridgeMany", tostring(#eligibleDeposit))
+        else
+            label = (#eligibleDeposit == 1)
+                and getText("UI_SN2_CtxDepositOne", tostring(eligibleDeposit[1]:getDisplayName()))
+                or getText("UI_SN2_CtxDepositMany", tostring(#eligibleDeposit))
         end
-        if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-            if rejectedOverweight > 0 then
-                SN2TerminalWindow.instance.statusMessage = getText(
+
+        context:addOption(label, eligibleDeposit, function(list)
+            local win = SN2TerminalWindow.instance
+            if not (win and win:getIsVisible()) then return end
+            local zone = win:getActiveZone()
+            local deposited = 0
+            local rejectedOverweight = 0
+            local lockedFridge = false
+            local lastWeightStr = ""
+
+            for _, it in ipairs(list) do
+                local container = it:getContainer()
+                if container then
+                    local res = StorageNetwork2.depositItem(player, container, it, zone)
+                    if res and res.ok then
+                        deposited = deposited + 1
+                    elseif res and res.reason == "ZONE_LOCKED" then
+                        lockedFridge = true
+                        break
+                    elseif res and res.reason == "OVERWEIGHT" then
+                        rejectedOverweight = rejectedOverweight + 1
+                        lastWeightStr = string.format("%.2f / %.1f", res.currentWeight or 0, res.maxWeight or 0)
+                    end
+                end
+            end
+
+            if deposited > 0 then
+                StorageNetwork2.save()
+            end
+            if lockedFridge then
+                win.statusMessage = getText("UI_SN2_DepositFridgeLocked")
+            elseif rejectedOverweight > 0 then
+                win.statusMessage = getText(
                     "UI_SN2_DepositOverweight",
                     tostring(deposited),
                     tostring(rejectedOverweight),
                     lastWeightStr
                 )
             elseif deposited > 0 then
-                SN2TerminalWindow.instance.statusMessage = getText("UI_SN2_DepositDone", tostring(deposited))
+                win.statusMessage = getText("UI_SN2_DepositDone", tostring(deposited))
             end
-            SN2TerminalWindow.instance:refreshData()
+            win:refreshData()
+        end)
+    end
+
+    -- 2) Consume Moveable furniture to upgrade terminal capacity / unlock trash
+    if #eligibleUpgrades > 0 then
+        local upgLabel
+        if #eligibleUpgrades == 1 then
+            local info = eligibleUpgrades[1].info
+            if info.kind == "FRIDGE" then
+                upgLabel = getText("UI_SN2_CtxAbsorbFridge", tostring(info.name), string.format("%.1f", info.bonusCapacity or 0))
+            elseif info.kind == "TRASH" then
+                upgLabel = getText("UI_SN2_CtxAbsorbTrash", tostring(info.name))
+            else
+                upgLabel = getText("UI_SN2_CtxAbsorbNormal", tostring(info.name), string.format("%.1f", info.bonusCapacity or 0))
+            end
+        else
+            upgLabel = getText("UI_SN2_CtxAbsorbMany", tostring(#eligibleUpgrades))
         end
-    end)
+
+        context:addOption(upgLabel, eligibleUpgrades, function(list)
+            local win = SN2TerminalWindow.instance
+            if not (win and win:getIsVisible()) then return end
+
+            local absorbed = 0
+            local lastRes = nil
+            for _, entry in ipairs(list) do
+                local it = entry.item
+                local container = it and it:getContainer()
+                if container then
+                    local res = StorageNetwork2.consumeFurnitureUpgrade(player, container, it)
+                    if res and res.ok then
+                        absorbed = absorbed + 1
+                        lastRes = res
+                    end
+                end
+            end
+
+            if absorbed == 1 and lastRes then
+                if lastRes.kind == "FRIDGE" then
+                    win.statusMessage = getText(
+                        "UI_SN2_AbsorbFridgeDone",
+                        tostring(lastRes.name),
+                        string.format("%.1f", lastRes.bonusCapacity or 0),
+                        string.format("%.1f", lastRes.fridgeMaxWeight or 0)
+                    )
+                elseif lastRes.kind == "TRASH" then
+                    win.statusMessage = getText("UI_SN2_AbsorbTrashDone", tostring(lastRes.name))
+                else
+                    win.statusMessage = getText(
+                        "UI_SN2_AbsorbNormalDone",
+                        tostring(lastRes.name),
+                        string.format("%.1f", lastRes.bonusCapacity or 0),
+                        string.format("%.1f", lastRes.normalMaxWeight or 0)
+                    )
+                end
+            elseif absorbed > 1 and lastRes then
+                win.statusMessage = getText(
+                    "UI_SN2_AbsorbBatchDone",
+                    tostring(absorbed),
+                    string.format("%.1f", lastRes.normalMaxWeight or 0),
+                    string.format("%.1f", lastRes.fridgeMaxWeight or 0)
+                )
+            end
+            win:refreshData()
+        end)
+    end
 end
 
 Events.OnGameStart.Add(onSN2GameStart)

@@ -1,5 +1,5 @@
 require "ISUI/ISCollapsableWindow"
-require "ISUI/ISButton"
+require "ISUI/ISPanel"
 
 SN2UpgradeWindow = ISCollapsableWindow:derive("SN2UpgradeWindow")
 SN2UpgradeWindow.instance = nil
@@ -18,19 +18,70 @@ local function uText(key, a1, a2, a3, a4)
     end
 end
 
-function SN2UpgradeWindow:new(x, y, width, height, playerNum, terminalWin)
+local function measureW(text)
+    return getTextManager():MeasureStringX(UIFont.Small, tostring(text or ""))
+end
+
+local SN2RecordListPanel = ISPanel:derive("SN2RecordListPanel")
+
+function SN2RecordListPanel:new(x, y, w, h, parentWin)
+    local o = ISPanel:new(x, y, w, h)
+    setmetatable(o, self)
+    self.__index = self
+    o.parentWin = parentWin
+    o.backgroundColor = { r = 0.08, g = 0.10, b = 0.13, a = 0.96 }
+    o.borderColor = { r = 0.28, g = 0.45, b = 0.62, a = 0.85 }
+    o.scrollOffset = 0
+    return o
+end
+
+function SN2RecordListPanel:prerender()
+    ISPanel.prerender(self)
+    local records = self.parentWin.recordLines or {}
+    local fontH = getTextManager():getFontHeight(UIFont.Small)
+    local rowH = fontH + 6
+    local y = 6
+
+    if #records == 0 then
+        self:drawText(uText("UI_SN2_UpgRecordsEmpty"), 10, y, 0.68, 0.72, 0.78, 1.0, UIFont.Small)
+        return
+    end
+
+    local maxVisible = math.max(1, math.floor((self.height - 10) / rowH))
+    self.scrollOffset = math.max(0, math.min(self.scrollOffset, math.max(0, #records - maxVisible)))
+
+    for i = self.scrollOffset + 1, math.min(#records, self.scrollOffset + maxVisible) do
+        local rec = records[i]
+        self:drawText(rec.text, 10, y, rec.r, rec.g, rec.b, 1.0, UIFont.Small)
+        y = y + rowH
+    end
+end
+
+function SN2RecordListPanel:onMouseWheel(del)
+    local records = self.parentWin.recordLines or {}
+    local fontH = getTextManager():getFontHeight(UIFont.Small)
+    local rowH = fontH + 6
+    local maxVisible = math.max(1, math.floor((self.height - 10) / rowH))
+    local maxScroll = math.max(0, #records - maxVisible)
+    if del > 0 then
+        self.scrollOffset = math.min(maxScroll, self.scrollOffset + 1)
+    elseif del < 0 then
+        self.scrollOffset = math.max(0, self.scrollOffset - 1)
+    end
+    return true
+end
+
+function SN2UpgradeWindow:new(x, y, width, height, playerNum)
     local o = ISCollapsableWindow:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
     o.title = uText("UI_SN2_UpgradeTitle")
     o.playerNum = playerNum or 0
-    o.terminalWin = terminalWin
     o.resizable = false
-    o.feedback = ""
-    o.capStatusLine = ""
-    o.preserveStatusLine = ""
-    o.trashStatusLine = ""
-    o.preserveLevel = 0
+    o.summaryNormal = ""
+    o.summaryFridge = ""
+    o.summaryTrash = ""
+    o.recordLines = {}
     return o
 end
 
@@ -38,35 +89,36 @@ function SN2UpgradeWindow:createChildren()
     ISCollapsableWindow.createChildren(self)
     local pad = 16
     local fontH = getTextManager():getFontHeight(UIFont.Small)
-    local btnH = math.max(28, fontH + 10)
-    local y = self:titleBarHeight() + 14
+    local y = self:titleBarHeight() + 12
 
-    -- Section 1: Capacity Upgrade (5 tiers)
-    self.sec1Y = y
-    y = y + fontH * 2 + 12
-    self.capBtn = ISButton:new(pad, y, self.width - pad * 2, btnH, "", self, SN2UpgradeWindow.onUpgradeCap)
-    self.capBtn:initialise()
-    self:addChild(self.capBtn)
-    y = y + btnH + 20
+    -- Measure guide lines to guarantee window is wide enough
+    local guide1 = uText("UI_SN2_UpgGuide1")
+    local guide2 = uText("UI_SN2_UpgGuide2")
+    local guide3 = uText("UI_SN2_UpgGuide3")
+    local neededW = math.max(500, measureW(guide1) + pad * 2 + 12, measureW(guide2) + pad * 2 + 12, measureW(guide3) + pad * 2 + 12)
+    local screenW = getCore():getScreenWidth()
+    self:setWidth(math.min(neededW, screenW - 40))
 
-    -- Section 2: Preservation Module (Lv.1 Fridge -> Lv.2 Freezer)
-    self.sec2Y = y
-    y = y + fontH * 2 + 12
-    self.preserveBtn = ISButton:new(pad, y, self.width - pad * 2, btnH, "", self, SN2UpgradeWindow.onUpgradePreserve)
-    self.preserveBtn:initialise()
-    self:addChild(self.preserveBtn)
-    y = y + btnH + 20
+    -- Top: Current capacity & module summary
+    self.summaryY = y
+    y = y + (fontH + 6) * 3 + 10
 
-    -- Section 3: Trash Module (Delete items inside terminal)
-    self.sec3Y = y
-    y = y + fontH * 2 + 12
-    self.trashBtn = ISButton:new(pad, y, self.width - pad * 2, btnH, "", self, SN2UpgradeWindow.onInstallTrash)
-    self.trashBtn:initialise()
-    self:addChild(self.trashBtn)
-    y = y + btnH + 16
+    -- Middle: Absorbed furniture list
+    self.recordsHeaderY = y
+    y = y + fontH + 6
+    local listH = (fontH + 6) * 7 + 12
+    self.recordList = SN2RecordListPanel:new(pad, y, self.width - pad * 2, listH, self)
+    self.recordList:initialise()
+    self:addChild(self.recordList)
+    y = y + listH + 12
 
-    self.feedbackY = y
-    self:setHeight(y + fontH + 18)
+    -- Bottom: Upgrade & unlock guide
+    self.guideHeaderY = y
+    y = y + fontH + 6
+    self.guideStartY = y
+    y = y + (fontH + 5) * 3 + 12
+
+    self:setHeight(y)
     self:refreshStatus()
 end
 
@@ -75,102 +127,87 @@ function SN2UpgradeWindow:refreshStatus()
     local st = StorageNetwork2.getUpgradeStatus()
     if not st then return end
 
-    local tier = math.floor(st.weightTier or 0) + 1
-    local maxTier = math.floor(st.maxTier or 4) + 1
-    local curW = string.format("%.2f", st.currentWeight or 0)
-    local maxW = string.format("%.0f", st.maxWeight or 100)
-    local nextW = st.nextMaxWeight or -1
+    self.summaryNormal = uText(
+        "UI_SN2_UpgSummaryNormal",
+        string.format("%.2f", st.normalCurrentWeight or 0),
+        string.format("%.1f", st.normalMaxWeight or 100),
+        string.format("%.0f", st.normalBaseWeight or 100),
+        string.format("%.1f", st.normalBonusWeight or 0)
+    )
 
-    self.capStatusLine = uText("UI_SN2_UpgradeCapStatus", tier, maxTier, curW, maxW)
-    if nextW > 0 then
-        self.capBtn:setTitle(uText("UI_SN2_UpgradeCapBtn", string.format("%.0f", nextW)))
-        self.capBtn:setEnable(true)
+    local fridgeMax = st.fridgeMaxWeight or 0
+    if fridgeMax > 0 then
+        local f = st.fridgeFactor
+        if f == nil then f = 0.2 end
+        local effKey
+        if f <= 0.0001 then
+            effKey = "UI_SN2_FridgeEff_NoDecay"
+        elseif f <= 0.05 then
+            effKey = "UI_SN2_FridgeEff_VeryHigh"
+        elseif f <= 0.12 then
+            effKey = "UI_SN2_FridgeEff_High"
+        elseif f <= 0.22 then
+            effKey = "UI_SN2_FridgeEff_Normal"
+        elseif f <= 0.32 then
+            effKey = "UI_SN2_FridgeEff_Low"
+        else
+            effKey = "UI_SN2_FridgeEff_VeryLow"
+        end
+        self.summaryFridge = uText(
+            "UI_SN2_UpgSummaryFridgeOn",
+            string.format("%.2f", st.fridgeCurrentWeight or 0),
+            string.format("%.1f", fridgeMax),
+            uText(effKey)
+        )
     else
-        self.capBtn:setTitle(uText("UI_SN2_UpgradeCapMax"))
-        self.capBtn:setEnable(false)
-    end
-
-    if st.hasFreezer then
-        self.preserveLevel = 2
-        self.preserveStatusLine = uText("UI_SN2_UpgradePreserveLv2")
-        self.preserveBtn:setTitle(uText("UI_SN2_UpgradePreserveMax"))
-        self.preserveBtn:setEnable(false)
-    elseif st.hasFridge then
-        self.preserveLevel = 1
-        self.preserveStatusLine = uText("UI_SN2_UpgradePreserveLv1", string.format("%.2f", st.fridgeFactor or 0.2))
-        self.preserveBtn:setTitle(uText("UI_SN2_UpgradePreserveBtn2"))
-        self.preserveBtn:setEnable(true)
-    else
-        self.preserveLevel = 0
-        self.preserveStatusLine = uText("UI_SN2_UpgradePreserveLv0")
-        self.preserveBtn:setTitle(uText("UI_SN2_UpgradePreserveBtn1"))
-        self.preserveBtn:setEnable(true)
+        self.summaryFridge = uText("UI_SN2_UpgSummaryFridgeOff")
     end
 
     if st.hasTrash then
-        self.trashStatusLine = uText("UI_SN2_UpgradeTrashStatusOn")
-        self.trashBtn:setTitle(uText("UI_SN2_Installed"))
-        self.trashBtn:setEnable(false)
+        self.summaryTrash = uText("UI_SN2_UpgSummaryTrashOn")
     else
-        self.trashStatusLine = uText("UI_SN2_UpgradeTrashStatusOff")
-        self.trashBtn:setTitle(uText("UI_SN2_UpgradeTrashBtn"))
-        self.trashBtn:setEnable(true)
+        self.summaryTrash = uText("UI_SN2_UpgSummaryTrashOff")
     end
 
-    if self.terminalWin and self.terminalWin:getIsVisible() then
-        self.terminalWin:refreshData()
+    self.recordLines = {}
+    if st.records then
+        local idx = 1
+        while st.records[idx] ~= nil do
+            local r = st.records[idx]
+            local line, cr, cg, cb
+            if r.kind == "FRIDGE" then
+                line = uText("UI_SN2_UpgRecFridge", r.name, math.floor(r.count or 1), string.format("%.1f", r.totalBonus or 0))
+                cr, cg, cb = 0.65, 0.90, 1.0
+            elseif r.kind == "TRASH" then
+                line = uText("UI_SN2_UpgRecTrash", r.name, math.floor(r.count or 1))
+                cr, cg, cb = 0.98, 0.72, 0.70
+            else
+                line = uText("UI_SN2_UpgRecNormal", r.name, math.floor(r.count or 1), string.format("%.1f", r.totalBonus or 0))
+                cr, cg, cb = 0.85, 0.95, 0.82
+            end
+            table.insert(self.recordLines, { text = line, r = cr, g = cg, b = cb })
+            idx = idx + 1
+        end
     end
-end
-
-function SN2UpgradeWindow:handleUpgradeResult(res)
-    if not res then return end
-    if res.ok then
-        self.feedback = uText("UI_SN2_UpgradeSuccess")
-    elseif res.reason == "NO_MATERIAL" then
-        self.feedback = uText("UI_SN2_UpgradeNoMaterial")
-    end
-    self:refreshStatus()
-end
-
-function SN2UpgradeWindow:onUpgradeCap()
-    local player = getSpecificPlayer(self.playerNum)
-    if not player or not StorageNetwork2 then return end
-    self:handleUpgradeResult(StorageNetwork2.upgradeWeightCapacity(player))
-end
-
-function SN2UpgradeWindow:onUpgradePreserve()
-    local player = getSpecificPlayer(self.playerNum)
-    if not player or not StorageNetwork2 then return end
-    if self.preserveLevel == 0 then
-        self:handleUpgradeResult(StorageNetwork2.installFridgeModule(player))
-    elseif self.preserveLevel == 1 then
-        self:handleUpgradeResult(StorageNetwork2.installFreezerModule(player))
-    end
-end
-
-function SN2UpgradeWindow:onInstallTrash()
-    local player = getSpecificPlayer(self.playerNum)
-    if not player or not StorageNetwork2 then return end
-    self:handleUpgradeResult(StorageNetwork2.installTrashModule(player))
 end
 
 function SN2UpgradeWindow:render()
     ISCollapsableWindow.render(self)
     local pad = 16
     local fontH = getTextManager():getFontHeight(UIFont.Small)
+    local lineStep = fontH + 6
 
-    self:drawText(uText("UI_SN2_UpgradeCapHeader"), pad, self.sec1Y, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
-    self:drawText(self.capStatusLine or "", pad, self.sec1Y + fontH + 4, 0.90, 0.95, 0.85, 1.0, UIFont.Small)
+    self:drawText(self.summaryNormal or "", pad, self.summaryY, 0.85, 0.95, 0.85, 1.0, UIFont.Small)
+    self:drawText(self.summaryFridge or "", pad, self.summaryY + lineStep, 0.68, 0.90, 1.0, 1.0, UIFont.Small)
+    self:drawText(self.summaryTrash or "", pad, self.summaryY + lineStep * 2, 0.95, 0.82, 0.78, 1.0, UIFont.Small)
 
-    self:drawText(uText("UI_SN2_UpgradePreserveHeader"), pad, self.sec2Y, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
-    self:drawText(self.preserveStatusLine or "", pad, self.sec2Y + fontH + 4, 0.75, 0.93, 1.0, 1.0, UIFont.Small)
+    self:drawText(uText("UI_SN2_UpgRecordsHeader"), pad, self.recordsHeaderY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
 
-    self:drawText(uText("UI_SN2_UpgradeTrashHeader"), pad, self.sec3Y, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
-    self:drawText(self.trashStatusLine or "", pad, self.sec3Y + fontH + 4, 0.95, 0.78, 0.75, 1.0, UIFont.Small)
-
-    if self.feedback and self.feedback ~= "" then
-        self:drawText(self.feedback, pad, self.feedbackY, 1.0, 0.88, 0.45, 1.0, UIFont.Small)
-    end
+    self:drawText(uText("UI_SN2_UpgGuideHeader"), pad, self.guideHeaderY, 1.0, 0.90, 0.55, 1.0, UIFont.Small)
+    local gStep = fontH + 5
+    self:drawText(uText("UI_SN2_UpgGuide1"), pad, self.guideStartY, 0.84, 0.88, 0.92, 1.0, UIFont.Small)
+    self:drawText(uText("UI_SN2_UpgGuide2"), pad, self.guideStartY + gStep, 0.74, 0.88, 0.98, 1.0, UIFont.Small)
+    self:drawText(uText("UI_SN2_UpgGuide3"), pad, self.guideStartY + gStep * 2, 0.92, 0.82, 0.80, 1.0, UIFont.Small)
 end
 
 function SN2UpgradeWindow:close()
@@ -179,18 +216,18 @@ function SN2UpgradeWindow:close()
     SN2UpgradeWindow.instance = nil
 end
 
-function SN2UpgradeWindow.openOrFocus(playerNum, terminalWin)
+function SN2UpgradeWindow.openOrFocus(playerNum)
     if SN2UpgradeWindow.instance and SN2UpgradeWindow.instance:getIsVisible() then
         SN2UpgradeWindow.instance:refreshStatus()
         SN2UpgradeWindow.instance:bringToTop()
         return
     end
     local core = getCore()
-    local w = 440
-    local h = 260
+    local w = 520
+    local h = 420
     local x = math.floor((core:getScreenWidth() - w) / 2)
     local y = math.floor((core:getScreenHeight() - h) / 2)
-    local win = SN2UpgradeWindow:new(x, y, w, h, playerNum, terminalWin)
+    local win = SN2UpgradeWindow:new(x, y, w, h, playerNum)
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)

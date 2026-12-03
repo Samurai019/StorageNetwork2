@@ -52,7 +52,6 @@ function SN2_SquareHasPower(square)
     return false
 end
 
--- Pixel-accurate UTF-8 safe truncation using MeasureStringX
 local function fitTextToWidth(text, maxPx, font)
     local s = tostring(text or "")
     if maxPx <= 12 or measureW(s, font) <= maxPx then
@@ -111,8 +110,8 @@ function SN2ItemListPanel:new(x, y, w, h, rowH, parentWindow)
     self.__index = self
     o.parentWindow = parentWindow
     o.rowH = rowH
-    o.backgroundColor = { r = 0.08, g = 0.10, b = 0.13, a = 0.96 }
-    o.borderColor = { r = 0.28, g = 0.45, b = 0.62, a = 0.9 }
+    o.backgroundColor = { r = 0.06, g = 0.06, b = 0.07, a = 0.96 }
+    o.borderColor = { r = 0.36, g = 0.36, b = 0.40, a = 0.9 }
     o.lastClickTime = 0
     o.lastClickIndex = -1
 
@@ -202,11 +201,20 @@ function SN2ItemListPanel:prerender()
     local m = self:getColumnMetrics()
     local y = 2
 
-    self:drawRect(1, 1, self.width - 2, rowH - 2, 0.96, 0.12, 0.18, 0.26)
-    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColName"), m.nameW, UIFont.Small), m.nameX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
-    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCategory"), m.catW, UIFont.Small), m.catX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
-    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColWeight"), m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
-    self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCount"), m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.78, 0.90, 1.0, 1.0, UIFont.Small)
+    local isFridge = (win.activeZone == "FRIDGE")
+    if isFridge then
+        self:drawRect(1, 1, self.width - 2, rowH - 2, 0.96, 0.10, 0.22, 0.32)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColName"), m.nameW, UIFont.Small), m.nameX, y + textOffsetY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCategory"), m.catW, UIFont.Small), m.catX, y + textOffsetY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColWeight"), m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCount"), m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
+    else
+        self:drawRect(1, 1, self.width - 2, rowH - 2, 0.96, 0.14, 0.14, 0.16)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColName"), m.nameW, UIFont.Small), m.nameX, y + textOffsetY, 0.86, 0.86, 0.88, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCategory"), m.catW, UIFont.Small), m.catX, y + textOffsetY, 0.86, 0.86, 0.88, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColWeight"), m.weightW, UIFont.Small), m.weightX, y + textOffsetY, 0.86, 0.86, 0.88, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(sn2Text("UI_SN2_ColCount"), m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.86, 0.86, 0.88, 1.0, UIFont.Small)
+    end
 
     local mouseX = self:getMouseX()
     local mouseY = self:getMouseY()
@@ -215,17 +223,29 @@ function SN2ItemListPanel:prerender()
     for idx = 1, 3 do
         local dx = divs[idx]
         if hoveredDiv == idx then
-            self:drawRect(dx - 1, 2, 3, rowH - 4, 0.95, 0.45, 0.85, 1.0)
-            self:drawRect(dx, rowH, 1, self.height - rowH - 2, 0.45, 0.45, 0.85, 1.0)
+            if isFridge then
+                self:drawRect(dx - 1, 2, 3, rowH - 4, 0.95, 0.45, 0.85, 1.0)
+                self:drawRect(dx, rowH, 1, self.height - rowH - 2, 0.45, 0.45, 0.85, 1.0)
+            else
+                self:drawRect(dx - 1, 2, 3, rowH - 4, 0.95, 0.78, 0.78, 0.82)
+                self:drawRect(dx, rowH, 1, self.height - rowH - 2, 0.45, 0.72, 0.72, 0.76)
+            end
         else
-            self:drawRect(dx, 4, 1, rowH - 8, 0.65, 0.35, 0.55, 0.72)
+            if isFridge then
+                self:drawRect(dx, 4, 1, rowH - 8, 0.65, 0.35, 0.58, 0.76)
+            else
+                self:drawRect(dx, 4, 1, rowH - 8, 0.60, 0.42, 0.42, 0.46)
+            end
         end
     end
 
     y = y + rowH
 
     if #items == 0 then
-        self:drawText(fitTextToWidth(sn2Text("UI_SN2_EmptyHint"), self.width - 28, UIFont.Small), 14, y + 14, 0.65, 0.70, 0.75, 1.0, UIFont.Small)
+        local hintKey = (isFridge and (win.fridgeMaxWeight or 0) <= 0)
+            and "UI_SN2_FridgeLockedHint"
+            or "UI_SN2_EmptyHint"
+        self:drawText(fitTextToWidth(sn2Text(hintKey), self.width - 28, UIFont.Small), 14, y + 14, 0.68, 0.70, 0.74, 1.0, UIFont.Small)
         return
     end
 
@@ -236,11 +256,23 @@ function SN2ItemListPanel:prerender()
         local isHovered = (not self.draggingDivider and mouseX >= 0 and mouseX <= self.width and mouseY >= y and mouseY < y + rowH)
 
         if isSelected then
-            self:drawRect(2, y, self.width - 4, rowH - 1, 0.85, 0.18, 0.42, 0.65)
+            if isFridge then
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.85, 0.16, 0.42, 0.64)
+            else
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.85, 0.28, 0.28, 0.32)
+            end
         elseif isHovered then
-            self:drawRect(2, y, self.width - 4, rowH - 1, 0.65, 0.14, 0.24, 0.34)
+            if isFridge then
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.65, 0.12, 0.24, 0.35)
+            else
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.65, 0.18, 0.18, 0.21)
+            end
         elseif i % 2 == 0 then
-            self:drawRect(2, y, self.width - 4, rowH - 1, 0.35, 0.12, 0.15, 0.19)
+            if isFridge then
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.35, 0.10, 0.16, 0.22)
+            else
+                self:drawRect(2, y, self.width - 4, rowH - 1, 0.35, 0.11, 0.11, 0.13)
+            end
         end
 
         local nameR, nameG, nameB = 0.92, 0.95, 0.98
@@ -261,6 +293,16 @@ function SN2ItemListPanel:prerender()
         self:drawText(fitTextToWidth(row._countStr, m.countW, UIFont.Small), m.countX, y + textOffsetY, 0.45, 0.95, 0.65, 1.0, UIFont.Small)
 
         y = y + rowH
+    end
+
+    -- Visual drop highlight when dragging items from inventory over the list
+    if ISMouseDrag.dragging ~= nil and self:isMouseOver() then
+        local hr, hg, hb = 0.45, 0.95, 0.65
+        if isFridge then
+            hr, hg, hb = 0.45, 0.88, 1.0
+        end
+        self:drawRectBorder(1, 1, self.width - 2, self.height - 2, 0.95, hr, hg, hb)
+        self:drawRectBorder(2, 2, self.width - 4, self.height - 4, 0.75, hr, hg, hb)
     end
 end
 
@@ -369,6 +411,11 @@ function SN2ItemListPanel:onMouseUp(x, y)
     if self.draggingDivider then
         self.draggingDivider = nil
         self.parentWindow:saveWindowLayout()
+        return true
+    end
+    if ISMouseDrag.dragging ~= nil then
+        self.parentWindow:handleDroppedDrag(self.parentWindow:getActiveZone())
+        return true
     end
 end
 
@@ -397,21 +444,26 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
     o.title = sn2Text("UI_SN2_Title")
     o.playerNum = playerNum or 0
     o.terminalObj = terminalObj
+    o.activeZone = "NORMAL" -- "NORMAL" or "FRIDGE"
     o.resizable = true
     o.minimumWidth = 740
-    o.minimumHeight = 360
+    o.minimumHeight = 400
     o.searchText = ""
     o.lastSearchText = ""
     o.categoryFilter = "ALL"
     o.sortIndex = 1
     o.ascending = false
     o.offset = 0
-    o.pageSize = 15
+    o.pageSize = 14
     o.totalMatched = 0
     o.totalTypes = 0
     o.totalItems = 0
     o.currentWeight = 0
     o.maxWeight = 100
+    o.normalCurrentWeight = 0
+    o.normalMaxWeight = 100
+    o.fridgeCurrentWeight = 0
+    o.fridgeMaxWeight = 0
     o.hasTrash = false
     o.lastQueryMs = 0
     o.currentItems = {}
@@ -422,6 +474,64 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
     o.statusMessage = sn2Text("UI_SN2_Ready")
     o.lastGuardCheckMs = 0
     return o
+end
+
+function SN2TerminalWindow:getActiveZone()
+    return self.activeZone or "NORMAL"
+end
+
+function SN2TerminalWindow:handleDroppedDrag(targetZone)
+    if not StorageNetwork2 or ISMouseDrag.dragging == nil then return end
+    local player = getSpecificPlayer(self.playerNum)
+    if not player then return end
+
+    local dragged = ISInventoryPane.getActualItems(ISMouseDrag.dragging)
+    local zone = targetZone or self:getActiveZone()
+    local deposited = 0
+    local rejectedOverweight = 0
+    local lockedFridge = false
+    local lastWeightStr = ""
+
+    if dragged then
+        for _, it in ipairs(dragged) do
+            if it and not player:isEquipped(it) and not player:isAttachedItem(it) then
+                local container = it:getContainer()
+                if container then
+                    local res = StorageNetwork2.depositItem(player, container, it, zone)
+                    if res and res.ok then
+                        deposited = deposited + 1
+                    elseif res and res.reason == "ZONE_LOCKED" then
+                        lockedFridge = true
+                        break
+                    elseif res and res.reason == "OVERWEIGHT" then
+                        rejectedOverweight = rejectedOverweight + 1
+                        lastWeightStr = string.format("%.2f / %.1f", res.currentWeight or 0, res.maxWeight or 0)
+                    end
+                end
+            end
+        end
+    end
+
+    if ISMouseDrag.draggingFocus then
+        if ISMouseDrag.draggingFocus.draggedItems then
+            ISMouseDrag.draggingFocus.draggedItems:reset()
+        end
+        ISMouseDrag.draggingFocus:onMouseUp(0, 0)
+    end
+    ISMouseDrag.draggingFocus = nil
+    ISMouseDrag.dragging = nil
+
+    if deposited > 0 then
+        StorageNetwork2.save()
+    end
+    if lockedFridge then
+        self.statusMessage = sn2Text("UI_SN2_DepositFridgeLocked")
+    elseif rejectedOverweight > 0 then
+        self.statusMessage = sn2Text("UI_SN2_DepositOverweight", deposited, rejectedOverweight, lastWeightStr)
+    elseif deposited > 0 then
+        self.statusMessage = sn2Text("UI_SN2_DepositDone", deposited)
+    end
+    self:refreshData()
 end
 
 function SN2TerminalWindow:getSelectedCount()
@@ -457,6 +567,40 @@ function SN2TerminalWindow:saveWindowLayout()
     }
 end
 
+function SN2TerminalWindow:updateTabVisuals()
+    if not self.tabNormalBtn or not self.tabFridgeBtn then return end
+    if self.activeZone == "FRIDGE" then
+        self.tabNormalBtn.backgroundColor = { r = 0.10, g = 0.10, b = 0.12, a = 0.9 }
+        self.tabNormalBtn.borderColor = { r = 0.32, g = 0.32, b = 0.36, a = 0.8 }
+        self.tabFridgeBtn.backgroundColor = { r = 0.12, g = 0.34, b = 0.48, a = 0.96 }
+        self.tabFridgeBtn.borderColor = { r = 0.45, g = 0.85, b = 1.0, a = 1.0 }
+        if self.listPanel then
+            self.listPanel.backgroundColor = { r = 0.06, g = 0.11, b = 0.16, a = 0.96 }
+            self.listPanel.borderColor = { r = 0.30, g = 0.60, b = 0.82, a = 0.95 }
+        end
+    else
+        self.tabNormalBtn.backgroundColor = { r = 0.22, g = 0.22, b = 0.25, a = 0.96 }
+        self.tabNormalBtn.borderColor = { r = 0.72, g = 0.72, b = 0.76, a = 1.0 }
+        self.tabFridgeBtn.backgroundColor = { r = 0.09, g = 0.12, b = 0.16, a = 0.9 }
+        self.tabFridgeBtn.borderColor = { r = 0.26, g = 0.40, b = 0.52, a = 0.8 }
+        if self.listPanel then
+            self.listPanel.backgroundColor = { r = 0.06, g = 0.06, b = 0.07, a = 0.96 }
+            self.listPanel.borderColor = { r = 0.36, g = 0.36, b = 0.40, a = 0.9 }
+        end
+    end
+end
+
+function SN2TerminalWindow:switchZone(zoneName)
+    if self.activeZone == zoneName then return end
+    self.activeZone = zoneName
+    self.categoryFilter = "ALL"
+    self.offset = 0
+    self.selectedKeys = {}
+    self.lastSelectedIndex = nil
+    self:updateTabVisuals()
+    self:refreshData()
+end
+
 function SN2TerminalWindow:createChildren()
     ISCollapsableWindow.createChildren(self)
 
@@ -466,31 +610,62 @@ function SN2TerminalWindow:createChildren()
     self.ctrlH = ctrlH
     self.rowH = rowH
 
-    self.searchBox = ISTextEntryBox:new("", 12, 30, 220, ctrlH)
+    -- Zone tabs: Normal Storage / Fridge Zone (also accept drag-and-drop directly)
+    self.tabNormalBtn = ISButton:new(12, 26, 150, ctrlH, sn2Text("UI_SN2_TabNormal"), self, function(t)
+        t:switchZone("NORMAL")
+    end)
+    self.tabNormalBtn:initialise()
+    local origNormalUp = self.tabNormalBtn.onMouseUp
+    self.tabNormalBtn.onMouseUp = function(btn, x, y)
+        if ISMouseDrag.dragging ~= nil then
+            self:handleDroppedDrag("NORMAL")
+            return true
+        end
+        return origNormalUp(btn, x, y)
+    end
+    self:addChild(self.tabNormalBtn)
+
+    self.tabFridgeBtn = ISButton:new(170, 26, 150, ctrlH, sn2Text("UI_SN2_TabFridge"), self, function(t)
+        t:switchZone("FRIDGE")
+    end)
+    self.tabFridgeBtn:initialise()
+    local origFridgeUp = self.tabFridgeBtn.onMouseUp
+    self.tabFridgeBtn.onMouseUp = function(btn, x, y)
+        if ISMouseDrag.dragging ~= nil then
+            self:handleDroppedDrag("FRIDGE")
+            return true
+        end
+        return origFridgeUp(btn, x, y)
+    end
+    self:addChild(self.tabFridgeBtn)
+    self:updateTabVisuals()
+
+    -- Search & filter bar
+    self.searchBox = ISTextEntryBox:new("", 12, 60, 220, ctrlH)
     self.searchBox:initialise()
     self.searchBox:instantiate()
     self.searchBox:setPlaceholderText(sn2Text("UI_SN2_SearchPlaceholder"))
     self:addChild(self.searchBox)
 
-    self.clearBtn = ISButton:new(240, 30, 58, ctrlH, sn2Text("UI_SN2_Clear"), self, SN2TerminalWindow.onClearSearch)
+    self.clearBtn = ISButton:new(240, 60, 58, ctrlH, sn2Text("UI_SN2_Clear"), self, SN2TerminalWindow.onClearSearch)
     self.clearBtn:initialise()
     self:addChild(self.clearBtn)
 
-    self.categoryCombo = ISComboBox:new(306, 30, 180, ctrlH, self, SN2TerminalWindow.onCategoryChanged)
+    self.categoryCombo = ISComboBox:new(306, 60, 180, ctrlH, self, SN2TerminalWindow.onCategoryChanged)
     self.categoryCombo:initialise()
     self.categoryCombo:addOptionWithData(sn2Text("UI_SN2_AllCategories", 0), "ALL")
     self:addChild(self.categoryCombo)
 
     local sortTitle = sn2Text("UI_SN2_SortPrefix", sn2Text(SORT_MODES[self.sortIndex].textKey))
-    self.sortBtn = ISButton:new(494, 30, 106, ctrlH, sortTitle, self, SN2TerminalWindow.onCycleSort)
+    self.sortBtn = ISButton:new(494, 60, 106, ctrlH, sortTitle, self, SN2TerminalWindow.onCycleSort)
     self.sortBtn:initialise()
     self:addChild(self.sortBtn)
 
-    self.orderBtn = ISButton:new(608, 30, 64, ctrlH, sn2Text("UI_SN2_OrderDesc"), self, SN2TerminalWindow.onToggleOrder)
+    self.orderBtn = ISButton:new(608, 60, 64, ctrlH, sn2Text("UI_SN2_OrderDesc"), self, SN2TerminalWindow.onToggleOrder)
     self.orderBtn:initialise()
     self:addChild(self.orderBtn)
 
-    self.listPanel = SN2ItemListPanel:new(12, 66, self.width - 24, 360, rowH, self)
+    self.listPanel = SN2ItemListPanel:new(12, 96, self.width - 24, 340, rowH, self)
     self.listPanel:initialise()
     self:addChild(self.listPanel)
 
@@ -506,7 +681,7 @@ function SN2TerminalWindow:createChildren()
     self.refreshBtn:initialise()
     self:addChild(self.refreshBtn)
 
-    self.upgradeBtn = ISButton:new(230, 440, 80, ctrlH, sn2Text("UI_SN2_UpgradesBtn"), self, SN2TerminalWindow.onOpenUpgrades)
+    self.upgradeBtn = ISButton:new(230, 440, 84, ctrlH, sn2Text("UI_SN2_UpgradesBtn"), self, SN2TerminalWindow.onOpenUpgrades)
     self.upgradeBtn:initialise()
     self:addChild(self.upgradeBtn)
 
@@ -549,8 +724,24 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local ctrlH = self.ctrlH or math.max(26, fontH + 10)
     local rowH = self.rowH or math.max(24, fontH + 8)
     local rh = self.resizable and self:resizeWidgetHeight() or 0
-    local topY = self:titleBarHeight() + 10
+    local tabY = self:titleBarHeight() + 8
 
+    -- Zone Tab Row
+    local tabNormalW = math.max(130, measureW(sn2Text("UI_SN2_TabNormal")) + 36)
+    local tabFridgeW = math.max(130, measureW(sn2Text("UI_SN2_TabFridge")) + 36)
+    self.tabNormalBtn:setX(pad)
+    self.tabNormalBtn:setY(tabY)
+    self.tabNormalBtn:setWidth(tabNormalW)
+    self.tabNormalBtn:setHeight(ctrlH)
+
+    self.tabFridgeBtn:setX(pad + tabNormalW + gap)
+    self.tabFridgeBtn:setY(tabY)
+    self.tabFridgeBtn:setWidth(tabFridgeW)
+    self.tabFridgeBtn:setHeight(ctrlH)
+
+    local topY = tabY + ctrlH + 8
+
+    -- Search & Filter Row
     local orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18)
     local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
     local sortW = math.max(100, measureW(sortSample) + 20)
@@ -592,11 +783,10 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local footerY = self.height - rh - footerBlockH
     self.footerY = footerY
 
-    -- Two clean action rows above footer so buttons NEVER overlap at any window size
     local actionRow2Y = footerY - ctrlH - 10
     local actionRow1Y = actionRow2Y - ctrlH - 8
 
-    -- Action Row 1: Prev, Next, Page label (left) + Refresh, Upgrades (right)
+    -- Action Row 1: Prev, Next, Page label (left) + Refresh, Upgrade Info (right)
     local bx = pad
     local prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18)
     self.prevBtn:setX(bx)
@@ -631,7 +821,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
 
     self.pageLabelMaxW = math.max(0, refX - gap - self.pageLabelX)
 
-    -- Action Row 2: Withdraw buttons (left) + Delete Selected button (right, visible when Trash module installed)
+    -- Action Row 2: Withdraw buttons (left) + Delete Selected button (right)
     local wx = pad
     for i = 1, #self.withdrawButtons do
         local entry = self.withdrawButtons[i]
@@ -675,7 +865,7 @@ function SN2TerminalWindow:onResize()
 end
 
 function SN2TerminalWindow:onOpenUpgrades()
-    SN2UpgradeWindow.openOrFocus(self.playerNum, self)
+    SN2UpgradeWindow.openOrFocus(self.playerNum)
 end
 
 function SN2TerminalWindow:checkTerminalGuard()
@@ -739,9 +929,10 @@ function SN2TerminalWindow:refreshData()
         return
     end
 
-    local pageSize = self.pageSize or 15
+    local pageSize = self.pageSize or 14
     local sortMode = SORT_MODES[self.sortIndex].key
     local res = StorageNetwork2.query(
+        self.activeZone,
         self.searchText or "",
         self.categoryFilter or "ALL",
         sortMode,
@@ -756,7 +947,11 @@ function SN2TerminalWindow:refreshData()
     self.totalTypes = math.floor(res.totalTypes or 0)
     self.totalItems = math.floor(res.totalItems or 0)
     self.currentWeight = res.currentWeight or 0
-    self.maxWeight = res.maxWeight or 100
+    self.maxWeight = res.maxWeight or 0
+    self.normalCurrentWeight = res.normalCurrentWeight or 0
+    self.normalMaxWeight = res.normalMaxWeight or 100
+    self.fridgeCurrentWeight = res.fridgeCurrentWeight or 0
+    self.fridgeMaxWeight = res.fridgeMaxWeight or 0
     self.hasTrash = (res.hasTrash == true)
     self.lastQueryMs = res.elapsedMs or 0
 
@@ -767,6 +962,7 @@ function SN2TerminalWindow:refreshData()
     if self.offset > 0 and self.offset >= self.totalMatched then
         self.offset = math.max(0, math.floor((self.totalMatched - 1) / pageSize) * pageSize)
         res = StorageNetwork2.query(
+            self.activeZone,
             self.searchText or "",
             self.categoryFilter or "ALL",
             sortMode,
@@ -797,7 +993,7 @@ function SN2TerminalWindow:refreshData()
     local totalPages = math.max(1, math.ceil(self.totalMatched / pageSize))
     local curPage = math.min(totalPages, math.floor(self.offset / pageSize) + 1)
     self.cachedPageLine = sn2Text("UI_SN2_PageInfo", curPage, totalPages)
-    local weightStr = string.format("%.2f / %.0f kg", self.currentWeight, self.maxWeight)
+    local weightStr = string.format("%.2f / %.1f", self.currentWeight, self.maxWeight)
     self.cachedStatsLine = sn2Text(
         "UI_SN2_StatsLine",
         self.totalItems,
@@ -825,10 +1021,14 @@ function SN2TerminalWindow:refreshData()
         end
         self.categoryCombo.selected = selectedIdx
     end
+
+    if SN2UpgradeWindow.instance and SN2UpgradeWindow.instance:getIsVisible() then
+        SN2UpgradeWindow.instance:refreshStatus()
+    end
 end
 
 function SN2TerminalWindow:changeOffset(delta)
-    local pageSize = self.pageSize or 15
+    local pageSize = self.pageSize or 14
     local maxOffset = math.max(0, self.totalMatched - pageSize)
     local nextOffset = math.max(0, math.min(maxOffset, self.offset + delta))
     if nextOffset ~= self.offset then
@@ -838,11 +1038,11 @@ function SN2TerminalWindow:changeOffset(delta)
 end
 
 function SN2TerminalWindow:onPrevPage()
-    self:changeOffset(-(self.pageSize or 15))
+    self:changeOffset(-(self.pageSize or 14))
 end
 
 function SN2TerminalWindow:onNextPage()
-    self:changeOffset(self.pageSize or 15)
+    self:changeOffset(self.pageSize or 14)
 end
 
 function SN2TerminalWindow:onClearSearch()
@@ -902,7 +1102,7 @@ function SN2TerminalWindow:withdrawSelected(qty)
     local lastRem = 0
 
     for _, key in ipairs(keys) do
-        local res = StorageNetwork2.withdraw(key, requested, inv)
+        local res = StorageNetwork2.withdraw(self.activeZone, key, requested, inv)
         if res then
             local w = math.floor(res.withdrawn or 0)
             local rem = math.floor(res.remaining or 0)
@@ -973,7 +1173,7 @@ function SN2TerminalWindow:onConfirmDeleteSelected(button, keys)
     local groupsDeleted = 0
     local totalMs = 0
     for _, key in ipairs(keys) do
-        local res = StorageNetwork2.deleteItems(key, 99999999)
+        local res = StorageNetwork2.deleteItems(self.activeZone, key, 99999999)
         if res then
             local d = math.floor(res.deleted or 0)
             totalMs = totalMs + (res.elapsedMs or 0)
@@ -1015,7 +1215,7 @@ function SN2TerminalWindow.openForObject(playerNum, terminalObj)
 
     local saved = SN2TerminalWindow.savedLayout
     local w = (saved and saved.w) or math.min(920, math.max(760, screenW - 80))
-    local h = (saved and saved.h) or math.min(620, math.max(460, screenH - 120))
+    local h = (saved and saved.h) or math.min(640, math.max(480, screenH - 110))
     local x = (saved and saved.x) or math.floor((screenW - w) / 2)
     local y = (saved and saved.y) or math.max(20, math.floor((screenH - h) / 2))
 
