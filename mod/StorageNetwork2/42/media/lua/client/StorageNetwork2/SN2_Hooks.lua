@@ -1,8 +1,43 @@
 require "StorageNetwork2/SN2_TerminalUI"
+require "StorageNetwork2/SN2_TransferAction"
+require "Moveables/ISMoveableSpriteProps"
 
 local OPEN_MAX_DIST = 3.5
 local DIR_ORDER = { "s", "e", "n", "w" }
 local trackedTerminals = {}
+
+local DEVICE_META = {
+    TERMINAL = {
+        displayName = "AE2 Virtual Storage Terminal",
+        nameKey = "UI_SN2_DevName_TERMINAL",
+        rotatable = true,
+        solid = true,
+    },
+    CRATE = {
+        displayName = "SN2 Smart Crate",
+        nameKey = "UI_SN2_DevName_CRATE",
+        rotatable = false,
+        solid = true,
+    },
+    FRIDGE = {
+        displayName = "SN2 Smart Fridge",
+        nameKey = "UI_SN2_DevName_FRIDGE",
+        rotatable = true,
+        solid = true,
+    },
+    INCINERATOR = {
+        displayName = "SN2 Smart Incinerator",
+        nameKey = "UI_SN2_DevName_INCINERATOR",
+        rotatable = true,
+        solid = true,
+    },
+    CABLE = {
+        displayName = "SN2 Smart Cable",
+        nameKey = "UI_SN2_DevName_CABLE",
+        rotatable = false,
+        solid = false,
+    },
+}
 
 local function nextDirection(dir)
     for i = 1, #DIR_ORDER do
@@ -13,125 +48,562 @@ local function nextDirection(dir)
     return "s"
 end
 
-local function isTerminalObject(obj)
-    if not obj or not obj.getModData then return false end
-    local md = obj:getModData()
-    return md ~= nil and md.sn2Terminal == true
-end
-
-local function syncTerminalVisual(termObj)
-    if not termObj or not StorageNetwork2 then return end
-    local sq = termObj:getSquare()
-    if not sq then return end
-    local md = termObj:getModData()
-    local dir = (md and md.sn2Dir) or "s"
-    if md and not md.sn2Dir then
-        md.sn2Dir = dir
+local function parseSpriteMeta(spriteName)
+    if not spriteName or spriteName == "" then return nil, nil end
+    local idxStr = string.match(spriteName, "^sn2_devices_01_(%d+)$")
+    if idxStr then
+        local id = tonumber(idxStr)
+        if id >= 0 and id <= 3 then return "TERMINAL", DIR_ORDER[id + 1] end
+        if id == 4 then return "CRATE", "s" end
+        if id >= 8 and id <= 11 then return "FRIDGE", DIR_ORDER[(id - 8) + 1] end
+        if id >= 12 and id <= 15 then return "INCINERATOR", DIR_ORDER[(id - 12) + 1] end
+        if id >= 16 and id <= 31 then return "CABLE", "s" end
     end
-    local powered = SN2_SquareHasPower(sq)
-    StorageNetwork2.applyTerminalSprite(termObj, dir, powered)
-    trackedTerminals[termObj] = true
+    if string.sub(spriteName, 1, 9) == "sn2_term_" then return "TERMINAL", nil end
+    if string.sub(spriteName, 1, 10) == "sn2_crate_" then return "CRATE", "s" end
+    if string.sub(spriteName, 1, 11) == "sn2_fridge_" then return "FRIDGE", nil end
+    if string.sub(spriteName, 1, 10) == "sn2_incin_" then return "INCINERATOR", nil end
+    if string.sub(spriteName, 1, 10) == "sn2_cable_" then return "CABLE", "s" end
+    return nil, nil
 end
 
-local function findTerminalOnSquare(sq)
+local function getSN2DeviceType(obj)
+    if not obj then return nil end
+    local spr = obj.getSprite and obj:getSprite()
+    local sprName = spr and spr.getName and spr:getName()
+    local bySprite, _ = parseSpriteMeta(sprName)
+    if bySprite and DEVICE_META[bySprite] then
+        return bySprite
+    end
+    if not obj.getModData then return nil end
+    local md = obj:getModData()
+    if not md then return nil end
+    if md.sn2Type and DEVICE_META[md.sn2Type] then
+        return md.sn2Type
+    end
+    if md.sn2Terminal == true then
+        return "TERMINAL"
+    end
+    return nil
+end
+
+local function initSN2ObjectMetadata(obj, deviceType, dir)
+    if not obj or not deviceType then return end
+    local md = obj:getModData()
+    md.sn2Type = deviceType
+    md.sn2Dir = dir or md.sn2Dir or "s"
+    if instanceof(obj, "IsoThumpable") then
+        obj:setIsThumpable(false)
+        if DEVICE_META[deviceType].solid then
+            obj:setCanPassThrough(false)
+            obj:setBlockAllTheSquare(true)
+        end
+    end
+    if deviceType == "TERMINAL" then
+        md.sn2Terminal = true
+        if not md.sn2NetworkId or md.sn2NetworkId == "" then
+            if StorageNetwork2 then
+                md.sn2NetworkId = StorageNetwork2.allocateNetworkId()
+            end
+        end
+        trackedTerminals[obj] = true
+    end
+end
+
+local function findSolidDeviceOnSquare(sq)
     if not sq then return nil end
     local objs = sq:getObjects()
     if not objs then return nil end
-    for i = 0, objs:size() - 1 do
+    for i = objs:size() - 1, 0, -1 do
         local cand = objs:get(i)
-        if isTerminalObject(cand) then
+        local t = getSN2DeviceType(cand)
+        if t and DEVICE_META[t].solid then
             return cand
         end
     end
     return nil
 end
 
-local function findTerminalInObjects(worldobjects)
+local function countCratesAndCheckOthersOnSquare(sq)
+    local crateCount = 0
+    local hasOtherSolid = false
+    if not sq then return 0, false end
+    local objs = sq:getObjects()
+    if not objs then return 0, false end
+    for i = 0, objs:size() - 1 do
+        local t = getSN2DeviceType(objs:get(i))
+        if t == "CRATE" then
+            crateCount = crateCount + 1
+        elseif t and DEVICE_META[t].solid then
+            hasOtherSolid = true
+        end
+    end
+    return crateCount, hasOtherSolid
+end
+
+local function findCableOnSquare(sq)
+    if not sq then return nil end
+    local objs = sq:getObjects()
+    if not objs then return nil end
+    for i = 0, objs:size() - 1 do
+        local cand = objs:get(i)
+        if getSN2DeviceType(cand) == "CABLE" then
+            return cand
+        end
+    end
+    return nil
+end
+
+local function findSolidDeviceInObjects(worldobjects)
     if not worldobjects then return nil end
     local checkedSquares = {}
     local clickedSquares = {}
     for _, obj in ipairs(worldobjects) do
-        if isTerminalObject(obj) then
+        local t = getSN2DeviceType(obj)
+        if t and DEVICE_META[t].solid then
             return obj
         end
         local sq = obj and obj.getSquare and obj:getSquare()
         if sq and not checkedSquares[sq] then
             checkedSquares[sq] = true
             table.insert(clickedSquares, sq)
-            local hit = findTerminalOnSquare(sq)
+            local hit = findSolidDeviceOnSquare(sq)
             if hit then return hit end
         end
     end
-    -- Tall 128x256 sprites visually cover the tile behind them (x-1, y-1),
-    -- so if the player right-clicks the CRT monitor area, check the foreground tile (x+1, y+1).
     local cell = getCell()
     if cell then
         for _, sq in ipairs(clickedSquares) do
             local fgSq = cell:getGridSquare(sq:getX() + 1, sq:getY() + 1, sq:getZ())
-            local hit = findTerminalOnSquare(fgSq)
+            local hit = findSolidDeviceOnSquare(fgSq)
             if hit then return hit end
         end
     end
     return nil
 end
 
-local function placeTerminalAtSquare(square)
-    if not square then return end
-    local powered = SN2_SquareHasPower(square)
-    local spriteName = "appliances_com_01_72"
-    if StorageNetwork2 then
-        StorageNetwork2.ensureSpritesRegistered()
-        spriteName = StorageNetwork2.getTerminalSpriteName("s", powered)
+local function findCableInObjects(worldobjects)
+    if not worldobjects then return nil end
+    local checked = {}
+    for _, obj in ipairs(worldobjects) do
+        if getSN2DeviceType(obj) == "CABLE" then
+            return obj
+        end
+        local sq = obj and obj.getSquare and obj:getSquare()
+        if sq and not checked[sq] then
+            checked[sq] = true
+            local hit = findCableOnSquare(sq)
+            if hit then return hit end
+        end
     end
+    return nil
+end
+
+local function placeDeviceAtSquare(player, square, deviceType)
+    if not square or not StorageNetwork2 then return end
+    local meta = DEVICE_META[deviceType]
+    if not meta then return end
+
+    local crateYOffset = 0
+    if meta.solid then
+        if deviceType == "CRATE" then
+            local crateCount, hasOther = countCratesAndCheckOthersOnSquare(square)
+            if hasOther or crateCount >= 3 then
+                if player then player:Say(getText("UI_SN2_PlaceOccupied")) end
+                return
+            end
+            crateYOffset = crateCount * 32
+        else
+            if findSolidDeviceOnSquare(square) then
+                if player then player:Say(getText("UI_SN2_PlaceOccupied")) end
+                return
+            end
+        end
+    else
+        if findCableOnSquare(square) then
+            if player then player:Say(getText("UI_SN2_CableOccupied")) end
+            return
+        end
+    end
+
+    StorageNetwork2.ensureSpritesRegistered()
+    local spriteName = StorageNetwork2.getDeviceBaseSprite(deviceType, "s", 0)
     local cell = getCell()
-    local obj = IsoThumpable.new(cell, square, spriteName, false, nil)
-    obj:setName("AE2 Virtual Storage Terminal")
-    obj:setCanPassThrough(false)
-    obj:setBlockAllTheSquare(true)
-    obj:setIsThumpable(false)
-    local md = obj:getModData()
-    md.sn2Terminal = true
-    md.sn2Dir = "s"
-    square:AddSpecialObject(obj)
-    syncTerminalVisual(obj)
+    local obj
+
+    if meta.solid then
+        obj = IsoThumpable.new(cell, square, spriteName, false, nil)
+        obj:setName(meta.displayName)
+        initSN2ObjectMetadata(obj, deviceType, "s")
+        if crateYOffset > 0 and obj.setRenderYOffset then
+            obj:setRenderYOffset(crateYOffset)
+        end
+        square:AddSpecialObject(obj)
+    else
+        obj = IsoObject.new(cell, square, spriteName)
+        obj:setName(meta.displayName)
+        initSN2ObjectMetadata(obj, "CABLE", "s")
+        square:AddTileObject(obj)
+    end
+
     square:RecalcProperties()
+    StorageNetwork2.refreshNetworkAtSquare(square)
+
     if isClient() and obj.transmitCompleteItemToServer then
         obj:transmitCompleteItemToServer()
     end
 end
 
-local function rotateTerminalObject(termObj)
-    if not termObj then return end
-    local md = termObj:getModData()
-    local curDir = (md and md.sn2Dir) or "s"
-    md.sn2Dir = nextDirection(curDir)
-    syncTerminalVisual(termObj)
+local function rotateDeviceObject(devObj)
+    if not devObj or not StorageNetwork2 then return end
+    local t = getSN2DeviceType(devObj)
+    if not t or not DEVICE_META[t].rotatable then return end
+    local md = devObj:getModData()
+    md.sn2Dir = nextDirection(md.sn2Dir or "s")
+    StorageNetwork2.refreshNetworkForObject(devObj)
 end
 
-local function removeTerminalObject(termObj)
-    if not termObj then return end
-    trackedTerminals[termObj] = nil
-    if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == termObj then
-        SN2TerminalWindow.instance:close()
+local function removeDeviceObject(player, devObj)
+    if not devObj then return end
+    local t = getSN2DeviceType(devObj)
+    local md = devObj:getModData()
+
+    if t == "TERMINAL" and StorageNetwork2 then
+        if not StorageNetwork2.isTerminalEmpty(devObj) then
+            if player then
+                player:Say(getText("UI_SN2_CannotRemoveNonEmpty"))
+            end
+            return
+        end
+        trackedTerminals[devObj] = nil
+        if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == devObj then
+            SN2TerminalWindow.instance:close()
+        end
+        if md and md.sn2NetworkId then
+            StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
+        end
     end
-    local sq = termObj:getSquare()
+
+    local sq = devObj:getSquare()
     if sq then
         if isClient() and sq.transmitRemoveItemFromSquare then
-            sq:transmitRemoveItemFromSquare(termObj)
+            sq:transmitRemoveItemFromSquare(devObj)
         end
-        sq:RemoveTileObject(termObj)
+        sq:RemoveTileObject(devObj)
+        sq:RecalcProperties()
+        if StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(sq)
+        end
+    end
+end
+
+local function spawnTestItemsToPlayer(player)
+    if not player then return end
+    if StorageNetwork2 then
+        StorageNetwork2.ensureSpritesRegistered()
+    end
+    local inv = player:getInventory()
+    if not inv then return end
+    inv:AddItem("StorageNetwork2.SmartTerminal")
+    inv:AddItem("StorageNetwork2.SmartCrate")
+    inv:AddItem("StorageNetwork2.SmartCrate")
+    inv:AddItem("StorageNetwork2.SmartFridge")
+    inv:AddItem("StorageNetwork2.SmartIncinerator")
+    for _ = 1, 10 do
+        inv:AddItem("StorageNetwork2.SmartCable")
+    end
+    player:Say(getText("UI_SN2_SpawnItemsDone"))
+end
+
+-- ============================================================================
+-- Native B42 Moveables Integration (Pickup / Place / Rotate / Scrap)
+-- ============================================================================
+if ISMoveableSpriteProps and not SN2_MoveablesHooked then
+    SN2_MoveablesHooked = true
+
+    local origCanPickUp = ISMoveableSpriteProps.canPickUpMoveable
+    function ISMoveableSpriteProps:canPickUpMoveable(_character, _square, _object)
+        if _object and getSN2DeviceType(_object) == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                return false
+            end
+        end
+        return origCanPickUp(self, _character, _square, _object)
+    end
+
+    local origCanPickUpInternal = ISMoveableSpriteProps.canPickUpMoveableInternal
+    function ISMoveableSpriteProps:canPickUpMoveableInternal(_character, _square, _object, _isMulti)
+        if _object and getSN2DeviceType(_object) == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                return false
+            end
+        end
+        return origCanPickUpInternal(self, _character, _square, _object, _isMulti)
+    end
+
+    local origGetInfoPanelFlagsGeneral = ISMoveableSpriteProps.getInfoPanelFlagsGeneral
+    function ISMoveableSpriteProps:getInfoPanelFlagsGeneral(_square, _object, _player, _mode)
+        origGetInfoPanelFlagsGeneral(self, _square, _object, _player, _mode)
+        if (_mode == "pickup" or _mode == "scrap") and _object and getSN2DeviceType(_object) == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                InfoPanelFlags.hasItems = true
+            end
+        end
+    end
+
+    local origInstanceItem = ISMoveableSpriteProps.instanceItem
+    function ISMoveableSpriteProps:instanceItem(_spriteNameOverride)
+        local targetSprite = _spriteNameOverride or self.spriteName
+        local devType, _ = parseSpriteMeta(targetSprite)
+        if devType == "CABLE" then
+            return origInstanceItem(self, "sn2_devices_01_16")
+        end
+        return origInstanceItem(self, _spriteNameOverride)
+    end
+
+    local origCanPlaceInternal = ISMoveableSpriteProps.canPlaceMoveableInternal
+    function ISMoveableSpriteProps:canPlaceMoveableInternal(_character, _square, _item, _forceTypeObject)
+        if _square and self.type == "Object" then
+            local crateCount, hasOtherSolid = countCratesAndCheckOthersOnSquare(_square)
+            local placingType, _ = parseSpriteMeta(self.spriteName)
+            if hasOtherSolid then
+                return false
+            end
+            if placingType == "TERMINAL" or placingType == "FRIDGE" or placingType == "INCINERATOR" then
+                if crateCount > 0 then
+                    return false
+                end
+            elseif placingType == "CRATE" then
+                if crateCount >= 3 then
+                    return false
+                end
+            end
+        end
+        local ok = origCanPlaceInternal(self, _character, _square, _item, _forceTypeObject)
+        if ok and _square then
+            local placingType, _ = parseSpriteMeta(self.spriteName)
+            if placingType == "CRATE" then
+                local crateCount, _ = countCratesAndCheckOthersOnSquare(_square)
+                if crateCount > 0 then
+                    self.yOffsetCursor = crateCount * 32
+                end
+            end
+        end
+        return ok
+    end
+
+    local origPickUpInternal = ISMoveableSpriteProps.pickUpMoveableInternal
+    function ISMoveableSpriteProps:pickUpMoveableInternal(_character, _square, _object, _sprInstance, _spriteName, _createItem, _rotating)
+        local devType = _object and getSN2DeviceType(_object) or nil
+        if devType == "TERMINAL" and not _rotating and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                if _character then
+                    _character:Say(getText("UI_SN2_CannotRemoveNonEmpty"))
+                end
+                return nil
+            end
+            trackedTerminals[_object] = nil
+            if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
+                SN2TerminalWindow.instance:close()
+            end
+            local md = _object:getModData()
+            if md and md.sn2NetworkId then
+                StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
+            end
+        end
+
+        local item = origPickUpInternal(self, _character, _square, _object, _sprInstance, _spriteName, _createItem, _rotating)
+        if devType and _square and StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(_square)
+        end
+        return item
+    end
+
+    local origPlaceInternal = ISMoveableSpriteProps.placeMoveableInternal
+    function ISMoveableSpriteProps:placeMoveableInternal(_character, _square, _item, _spriteName)
+        origPlaceInternal(self, _character, _square, _item, _spriteName)
+        local devType, devDir = parseSpriteMeta(_spriteName)
+        if devType and _square then
+            local objs = _square:getObjects()
+            if objs then
+                for i = objs:size() - 1, 0, -1 do
+                    local cand = objs:get(i)
+                    local cType = getSN2DeviceType(cand)
+                    if cType == devType then
+                        initSN2ObjectMetadata(cand, devType, devDir or "s")
+                        break
+                    end
+                end
+            end
+            _square:RecalcProperties()
+            if StorageNetwork2 then
+                StorageNetwork2.refreshNetworkAtSquare(_square)
+            end
+        end
+    end
+
+    local origRotateInternal = ISMoveableSpriteProps.rotateMoveableInternal
+    function ISMoveableSpriteProps:rotateMoveableInternal(_character, _square, _origSpriteName)
+        origRotateInternal(self, _character, _square, _origSpriteName)
+        if _square and StorageNetwork2 then
+            local objs = _square:getObjects()
+            if objs then
+                for i = 0, objs:size() - 1 do
+                    local cand = objs:get(i)
+                    local spr = cand:getSprite()
+                    local sprName = spr and spr:getName()
+                    local devType, devDir = parseSpriteMeta(sprName)
+                    if devType and devDir then
+                        initSN2ObjectMetadata(cand, devType, devDir)
+                    end
+                end
+            end
+            StorageNetwork2.refreshNetworkAtSquare(_square)
+        end
+    end
+
+    local origCanScrapObject = ISMoveableSpriteProps.canScrapObject
+    function ISMoveableSpriteProps:canScrapObject(_character)
+        if self.object and getSN2DeviceType(self.object) == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(self.object) then
+                return { canScrap = false, containerFull = true }, 0, nil
+            end
+        end
+        return origCanScrapObject(self, _character)
+    end
+
+    local origCanScrapObjectInternal = ISMoveableSpriteProps.canScrapObjectInternal
+    function ISMoveableSpriteProps:canScrapObjectInternal(_result, _object)
+        if _object and getSN2DeviceType(_object) == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                if _result then
+                    _result.containerFull = true
+                end
+                return false
+            end
+        end
+        return origCanScrapObjectInternal(self, _result, _object)
+    end
+
+    local origScrapObjectInternal = ISMoveableSpriteProps.scrapObjectInternal
+    function ISMoveableSpriteProps:scrapObjectInternal(_character, _scrapDef, _square, _object, _scrapResult, _chance, _perkName)
+        local devType = _object and getSN2DeviceType(_object) or nil
+        if devType == "TERMINAL" and StorageNetwork2 then
+            if not StorageNetwork2.isTerminalEmpty(_object) then
+                if _character then
+                    _character:Say(getText("UI_SN2_CannotRemoveNonEmpty"))
+                end
+                return 0
+            end
+            trackedTerminals[_object] = nil
+            if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
+                SN2TerminalWindow.instance:close()
+            end
+            local md = _object:getModData()
+            if md and md.sn2NetworkId then
+                StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
+            end
+        end
+
+        local added = origScrapObjectInternal(self, _character, _scrapDef, _square, _object, _scrapResult, _chance, _perkName)
+        if devType and _square and StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(_square)
+        end
+        return added
+    end
+end
+
+-- ============================================================================
+-- Native B42 Build Menu Callbacks (ISBuildIsoEntity OnIsValid / OnCreate)
+-- ============================================================================
+SN2BuildCallbacks = SN2BuildCallbacks or {}
+
+function SN2BuildCallbacks.solidOnIsValid(params)
+    if not params or not params.square or not params.square:getFloor() then
+        return false
+    end
+    if findSolidDeviceOnSquare(params.square) ~= nil then
+        return false
+    end
+    return true
+end
+
+function SN2BuildCallbacks.crateOnIsValid(params)
+    if not params or not params.square or not params.square:getFloor() then
+        return false
+    end
+    local crateCount, hasOtherSolid = countCratesAndCheckOthersOnSquare(params.square)
+    return (not hasOtherSolid) and (crateCount < 3)
+end
+
+function SN2BuildCallbacks.cableOnIsValid(params)
+    if not params or not params.square or not params.square:getFloor() then
+        return false
+    end
+    return findCableOnSquare(params.square) == nil
+end
+
+function SN2BuildCallbacks.onCreate(params)
+    local obj = params and params.thumpable
+    if not obj then return nil end
+
+    local spr = obj.getSprite and obj:getSprite()
+    local sprName = spr and spr.getName and spr:getName()
+    local devType, devDir = parseSpriteMeta(sprName)
+    if not devDir and params.facing then
+        local f = string.lower(tostring(params.facing))
+        if f == "s" or f == "e" or f == "n" or f == "w" then
+            devDir = f
+        else
+            devDir = "s"
+        end
+    end
+
+    if devType and DEVICE_META[devType] then
+        obj:setName(DEVICE_META[devType].displayName)
+        initSN2ObjectMetadata(obj, devType, devDir or "s")
+        local sq = obj:getSquare()
+        if sq then
+            sq:RecalcProperties()
+            if StorageNetwork2 then
+                StorageNetwork2.refreshNetworkAtSquare(sq)
+            end
+        end
+    end
+    return nil
+end
+
+-- ============================================================================
+-- Lifecycle & Context Menu Hooks
+-- ============================================================================
+local function ensureSpritesEarly()
+    if StorageNetwork2 then
+        StorageNetwork2.ensureSpritesRegistered()
     end
 end
 
 local function onSN2LoadGridsquare(square)
-    if not square then return end
+    if not square or not StorageNetwork2 then return end
+    StorageNetwork2.ensureSpritesRegistered()
     local objs = square:getObjects()
     if not objs then return end
+    local foundAny = false
     for i = 0, objs:size() - 1 do
         local obj = objs:get(i)
-        if isTerminalObject(obj) then
-            syncTerminalVisual(obj)
+        local t = getSN2DeviceType(obj)
+        if t then
+            foundAny = true
+            local spr = obj:getSprite()
+            local _, d = parseSpriteMeta(spr and spr:getName())
+            initSN2ObjectMetadata(obj, t, d)
+            if t == "TERMINAL" then
+                StorageNetwork2.migrateLegacyTerminalIfNeeded(obj)
+                trackedTerminals[obj] = true
+            end
         end
+    end
+    if foundAny then
+        StorageNetwork2.refreshNetworkAtSquare(square)
     end
 end
 
@@ -142,8 +614,8 @@ local function onSN2EveryOneMinute()
         local sq = termObj and termObj.getSquare and termObj:getSquare()
         if not sq then
             table.insert(stale, termObj)
-        else
-            syncTerminalVisual(termObj)
+        elseif not SN2TransferFlicker.isActive(termObj) then
+            StorageNetwork2.refreshNetworkAtSquare(sq)
         end
     end
     for _, obj in ipairs(stale) do
@@ -171,13 +643,25 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
     local player = getSpecificPlayer(playerNum)
     if not player then return end
 
-    local termObj = findTerminalInObjects(worldobjects)
-    if termObj then
-        syncTerminalVisual(termObj)
-        local sq = termObj:getSquare()
-        local powered = SN2_SquareHasPower(sq)
-        if powered then
-            context:addOption(getText("UI_SN2_CtxOpenTerminal"), termObj, function(targetObj)
+    local solidObj = findSolidDeviceInObjects(worldobjects)
+    local cableObj = findCableInObjects(worldobjects)
+    local solidType = solidObj and getSN2DeviceType(solidObj) or nil
+
+    -- 1) Top-level Terminal Interaction (Open / Power / Conflict)
+    if solidObj and solidType == "TERMINAL" and StorageNetwork2 then
+        local st = StorageNetwork2.inspectTerminalState(solidObj)
+        if not SN2TransferFlicker.isActive(solidObj) then
+            StorageNetwork2.refreshNetworkForObject(solidObj)
+        end
+
+        if st and st.conflict then
+            local opt = context:addOption(getText("UI_SN2_CtxOpenTerminalConflict"), nil, nil)
+            opt.notAvailable = true
+            local tip = ISWorldObjectContextMenu.addToolTip()
+            tip.description = getText("UI_SN2_CtxConflictTip", tostring(math.floor(st.terminalCount or 2)))
+            opt.toolTip = tip
+        elseif st and st.powered then
+            context:addOption(getText("UI_SN2_CtxOpenTerminal"), solidObj, function(targetObj)
                 local tSq = targetObj:getSquare()
                 if not tSq then return end
                 local dx = player:getX() - (tSq:getX() + 0.5)
@@ -196,30 +680,61 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             tip.description = getText("UI_SN2_CtxNoPowerTip")
             opt.toolTip = tip
         end
+    end
 
-        context:addOption(getText("UI_SN2_CtxRotateTerminal"), termObj, function(targetObj)
-            rotateTerminalObject(targetObj)
+    -- 2) Collapsible Debug Submenu
+    local firstObj = worldobjects and worldobjects[1]
+    local targetSq = firstObj and firstObj.getSquare and firstObj:getSquare()
+    if targetSq or solidObj or cableObj then
+        local debugOpt = context:addOption(getText("UI_SN2_CtxDebugMenu"), nil, nil)
+        local subMenu = ISContextMenu:getNew(context)
+        context:addSubMenu(debugOpt, subMenu)
+
+        subMenu:addOption(getText("UI_SN2_CtxSpawnItems"), player, function(p)
+            spawnTestItemsToPlayer(p)
         end)
 
-        context:addOption(getText("UI_SN2_CtxRemoveTerminal"), termObj, function(targetObj)
-            removeTerminalObject(targetObj)
-        end)
-    else
-        local firstObj = worldobjects and worldobjects[1]
-        local sq = firstObj and firstObj.getSquare and firstObj:getSquare()
-        if sq then
-            context:addOption(getText("UI_SN2_CtxPlaceTerminal"), sq, function(targetSq)
-                placeTerminalAtSquare(targetSq)
+        if targetSq then
+            subMenu:addOption(getText("UI_SN2_CtxPlaceTerminal"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "TERMINAL") end)
+            subMenu:addOption(getText("UI_SN2_CtxPlaceCrate"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "CRATE") end)
+            subMenu:addOption(getText("UI_SN2_CtxPlaceFridge"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "FRIDGE") end)
+            subMenu:addOption(getText("UI_SN2_CtxPlaceIncinerator"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "INCINERATOR") end)
+            subMenu:addOption(getText("UI_SN2_CtxPlaceCable"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "CABLE") end)
+        end
+
+        if solidObj and solidType and DEVICE_META[solidType].rotatable then
+            subMenu:addOption(getText("UI_SN2_CtxRotateDevice"), solidObj, function(obj)
+                rotateDeviceObject(obj)
+            end)
+        end
+
+        if solidObj and solidType then
+            local devLabel = getText(DEVICE_META[solidType].nameKey)
+            if solidType == "TERMINAL" and StorageNetwork2 and not StorageNetwork2.isTerminalEmpty(solidObj) then
+                local remOpt = subMenu:addOption(getText("UI_SN2_CtxRemoveDevice", devLabel), nil, nil)
+                remOpt.notAvailable = true
+                local tip = ISWorldObjectContextMenu.addToolTip()
+                tip.description = getText("UI_SN2_CannotRemoveNonEmpty")
+                remOpt.toolTip = tip
+            else
+                subMenu:addOption(getText("UI_SN2_CtxRemoveDevice", devLabel), solidObj, function(obj)
+                    removeDeviceObject(player, obj)
+                end)
+            end
+        end
+
+        if cableObj then
+            subMenu:addOption(getText("UI_SN2_CtxRemoveCable"), cableObj, function(obj)
+                removeDeviceObject(player, obj)
             end)
         end
     end
 end
 
 local function onSN2FillInventoryContextMenu(playerNum, context, items)
-    -- Only show deposit / furniture-upgrade options when the terminal UI is currently open
     if not StorageNetwork2 then return end
     local termWin = SN2TerminalWindow.instance
-    if not (termWin and termWin:getIsVisible()) then
+    if not (termWin and termWin:getIsVisible() and termWin.terminalObj) then
         return
     end
 
@@ -230,19 +745,12 @@ local function onSN2FillInventoryContextMenu(playerNum, context, items)
     if not unwrapped or #unwrapped == 0 then return end
 
     local eligibleDeposit = {}
-    local eligibleUpgrades = {}
-
     for _, item in ipairs(unwrapped) do
         if item and not player:isEquipped(item) and not player:isAttachedItem(item) then
             table.insert(eligibleDeposit, item)
-            local info = StorageNetwork2.inspectFurnitureUpgrade(item)
-            if info and info.eligible then
-                table.insert(eligibleUpgrades, { item = item, info = info })
-            end
         end
     end
 
-    -- 1) Deposit into active zone (Normal or Fridge)
     if #eligibleDeposit > 0 then
         local activeZone = termWin:getActiveZone()
         local label
@@ -258,113 +766,18 @@ local function onSN2FillInventoryContextMenu(playerNum, context, items)
 
         context:addOption(label, eligibleDeposit, function(list)
             local win = SN2TerminalWindow.instance
-            if not (win and win:getIsVisible()) then return end
-            local zone = win:getActiveZone()
-            local deposited = 0
-            local rejectedOverweight = 0
-            local lockedFridge = false
-            local lastWeightStr = ""
-
-            for _, it in ipairs(list) do
-                local container = it:getContainer()
-                if container then
-                    local res = StorageNetwork2.depositItem(player, container, it, zone)
-                    if res and res.ok then
-                        deposited = deposited + 1
-                    elseif res and res.reason == "ZONE_LOCKED" then
-                        lockedFridge = true
-                        break
-                    elseif res and res.reason == "OVERWEIGHT" then
-                        rejectedOverweight = rejectedOverweight + 1
-                        lastWeightStr = string.format("%.2f / %.1f", res.currentWeight or 0, res.maxWeight or 0)
-                    end
-                end
-            end
-
-            if deposited > 0 then
-                StorageNetwork2.save()
-            end
-            if lockedFridge then
-                win.statusMessage = getText("UI_SN2_DepositFridgeLocked")
-            elseif rejectedOverweight > 0 then
-                win.statusMessage = getText(
-                    "UI_SN2_DepositOverweight",
-                    tostring(deposited),
-                    tostring(rejectedOverweight),
-                    lastWeightStr
-                )
-            elseif deposited > 0 then
-                win.statusMessage = getText("UI_SN2_DepositDone", tostring(deposited))
-            end
-            win:refreshData()
-        end)
-    end
-
-    -- 2) Consume Moveable furniture to upgrade terminal capacity / unlock trash
-    if #eligibleUpgrades > 0 then
-        local upgLabel
-        if #eligibleUpgrades == 1 then
-            local info = eligibleUpgrades[1].info
-            if info.kind == "FRIDGE" then
-                upgLabel = getText("UI_SN2_CtxAbsorbFridge", tostring(info.name), string.format("%.1f", info.bonusCapacity or 0))
-            elseif info.kind == "TRASH" then
-                upgLabel = getText("UI_SN2_CtxAbsorbTrash", tostring(info.name))
-            else
-                upgLabel = getText("UI_SN2_CtxAbsorbNormal", tostring(info.name), string.format("%.1f", info.bonusCapacity or 0))
-            end
-        else
-            upgLabel = getText("UI_SN2_CtxAbsorbMany", tostring(#eligibleUpgrades))
-        end
-
-        context:addOption(upgLabel, eligibleUpgrades, function(list)
-            local win = SN2TerminalWindow.instance
-            if not (win and win:getIsVisible()) then return end
-
-            local absorbed = 0
-            local lastRes = nil
-            for _, entry in ipairs(list) do
-                local it = entry.item
-                local container = it and it:getContainer()
-                if container then
-                    local res = StorageNetwork2.consumeFurnitureUpgrade(player, container, it)
-                    if res and res.ok then
-                        absorbed = absorbed + 1
-                        lastRes = res
-                    end
-                end
-            end
-
-            if absorbed == 1 and lastRes then
-                if lastRes.kind == "FRIDGE" then
-                    win.statusMessage = getText(
-                        "UI_SN2_AbsorbFridgeDone",
-                        tostring(lastRes.name),
-                        string.format("%.1f", lastRes.bonusCapacity or 0),
-                        string.format("%.1f", lastRes.fridgeMaxWeight or 0)
-                    )
-                elseif lastRes.kind == "TRASH" then
-                    win.statusMessage = getText("UI_SN2_AbsorbTrashDone", tostring(lastRes.name))
-                else
-                    win.statusMessage = getText(
-                        "UI_SN2_AbsorbNormalDone",
-                        tostring(lastRes.name),
-                        string.format("%.1f", lastRes.bonusCapacity or 0),
-                        string.format("%.1f", lastRes.normalMaxWeight or 0)
-                    )
-                end
-            elseif absorbed > 1 and lastRes then
-                win.statusMessage = getText(
-                    "UI_SN2_AbsorbBatchDone",
-                    tostring(absorbed),
-                    string.format("%.1f", lastRes.normalMaxWeight or 0),
-                    string.format("%.1f", lastRes.fridgeMaxWeight or 0)
-                )
-            end
-            win:refreshData()
+            if not (win and win:getIsVisible() and win.terminalObj) then return end
+            SN2_QueueDeposit(player, win.terminalObj, list, win:getActiveZone())
         end)
     end
 end
 
+if Events.OnGameBoot then
+    Events.OnGameBoot.Add(ensureSpritesEarly)
+end
+if Events.OnLoadedTileDefinitions then
+    Events.OnLoadedTileDefinitions.Add(ensureSpritesEarly)
+end
 Events.OnGameStart.Add(onSN2GameStart)
 Events.OnSave.Add(onSN2Save)
 Events.LoadGridsquare.Add(onSN2LoadGridsquare)

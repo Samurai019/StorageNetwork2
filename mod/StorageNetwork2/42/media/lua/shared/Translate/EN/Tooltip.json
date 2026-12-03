@@ -1,0 +1,7 @@
+{
+    "Tooltip_SN2_BuildTerminal": "AE2 standalone storage network host. Max 1 per connected network; requires power and must be empty before pickup or dismantling.",
+    "Tooltip_SN2_BuildCrate": "Smart storage crate. Adds +80 normal storage capacity when connected; stackable up to 3 high.",
+    "Tooltip_SN2_BuildFridge": "Smart fridge unit. Adds +40 refrigerated storage capacity when connected to preserve perishables.",
+    "Tooltip_SN2_BuildIncinerator": "Smart incinerator. Connecting at least 1 enables item deletion in the terminal UI.",
+    "Tooltip_SN2_BuildCable": "Non-blocking floor conduit cable. Adds no capacity, but links smart storage devices across rooms."
+}

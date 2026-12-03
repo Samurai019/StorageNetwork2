@@ -1,0 +1,52 @@
+module StorageNetwork2
+{
+    imports
+    {
+        Base
+    }
+
+    item SmartTerminal
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_0,
+        Weight = 20.0,
+        Icon = SN2_Terminal,
+    }
+
+    item SmartCrate
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_4,
+        Weight = 10.0,
+        Icon = SN2_Crate,
+    }
+
+    item SmartFridge
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_8,
+        Weight = 20.0,
+        Icon = SN2_Fridge,
+    }
+
+    item SmartIncinerator
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_12,
+        Weight = 15.0,
+        Icon = SN2_Incinerator,
+    }
+
+    item SmartCable
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_16,
+        Weight = 1.0,
+        Icon = SN2_Cable,
+    }
+}

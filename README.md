@@ -47,11 +47,27 @@ Pure Lua storage mods in Project Zomboid struggle with large item counts due to 
   - **In-Place 4-Way Rotation & Live Power Visuals**: Right-click terminal to rotate across all 4 directions; automatically switches ON/OFF sprites when grid/generator power changes
   - **Full-Height Right-Click Picking**: Clicking either the lower drive bays or upper CRT screen area opens the terminal context menu
 
+- **v0.5.0 — Physical Smart Storage Network, B42 Build Menu, Moveables/Dismantle, Timed Transfers & Dynamic LEDs**
+  - **Removed Furniture Absorption**: Replaced inventory furniture consumption with a physical, modular AE2-style device network
+  - **5 Custom 1993 Retro-Industrial Network Devices** (none expose vanilla `ItemContainer`s):
+    - **Storage Terminal (`TERMINAL`)**: Independent per-terminal network host (base `0` capacity, max `1` terminal per connected network, must be emptied before pickup or dismantling); terminal-centralized power
+    - **Smart Crate (`CRATE`)**: `+80` Normal zone capacity per connected crate; vertically stackable up to 3 high (`Surface=32`, `+240` per tile) with B42 3D depth texture
+    - **Smart Fridge (`FRIDGE`)**: 4-way rotatable; `+40` Fridge zone capacity per connected fridge (uses sandbox `FridgeFactor × FoodRotSpeed`)
+    - **Smart Incinerator (`INCINERATOR`)**: 4-way rotatable; enables the terminal's red **`删除选中`** button when connected
+    - **Smart Cable (`CABLE`)**: Non-blocking floor overlay conduit with 16-state N/E/S/W auto-tiling for bridging across rooms/doors
+  - **Overload & Conflict Protection**: Disconnecting crates enters `Overload` (withdraw/delete still allowed, deposits blocked, never drops items); linking `> 1` terminal flags `Conflict`
+  - **Vanilla Timed Actions**: Depositing and withdrawing queue `ISBaseTimedAction` (`SN2DepositAction` / `SN2WithdrawAction`) matching B42 transfer speed, light-item (`<= 0.1` wt) batching, and traits
+  - **4-State Dynamic Device Lighting**: Overlay LED masks render **OFF** (unpowered), **Green** (online), **Red** (overload or multi-terminal conflict), and **Zone-Specific Random Blue Flicker** (only Crates blink on Normal zone transfers, only Fridges blink on Fridge zone transfers; Terminal/Cable/Incinerator stay steady)
+  - **Native B42 Build Menu & Moveables Integration**:
+    - All 5 devices are buildable directly from the B42 **Build Menu → Electrical** category (`SN2_Entities.txt` + `xuiSkin` icons, 4-way rotation preview, crate stacking, unified `Mechanics 4 + Electricity 3` for the 4 main devices and `Electricity 2` for Smart Cable, any-color light bulb input)
+    - Full native Moveables **Pickup / Place / Rotate / Dismantle (`CanScrap`)** support with custom 64×64 item icons (`SN2_Items.txt`), strict non-empty Terminal protection across all removal paths, and instant topology/light refresh
+  - **Compact Network Topology Status Window**: Clean per-network device summary and capacity readout
+  - **Debug Placement Submenu**: World right-click `[SN2 Debug] Storage Network Devices` submenu for spawning test items, placing, rotating, and removing devices
+
 ### Planned Next (后续计划)
 
-- **Washer & Dryer Module (自动洗涤与烘干模块)**: Absorb washing machine / dryer furniture to clean blood, dirt, and wetness from stored clothing
-- **Formal Terminal Crafting**: Replace test placement menu with survival crafting recipe for the terminal furniture
-- **Optional Future Extensions**: Power consumption / generator load, wireless range upgrade, crafting table integration, multiplayer sync
+- **Washer & Dryer Module (自动洗涤与烘干模块)**: Networked laundry device to clean blood, dirt, and wetness from stored clothing
+- **Optional Future Extensions**: Power consumption / generator load, vertical shaft / wireless bridge, crafting table integration, multiplayer sync
 
 ---
 

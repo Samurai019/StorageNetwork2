@@ -3,14 +3,9 @@ package com.storagenetwork2;
 import zombie.inventory.InventoryItem;
 import zombie.inventory.ItemContainer;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -19,37 +14,25 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Core in-memory AE2-style virtual storage vault (v0.3.0):
+ * Per-terminal virtual storage vault (v0.5.0):
  * - Two separate storage zones:
- *     1) NORMAL zone: base 100 kg + unlimited 50% capacity upgrades from absorbed container furniture (ambient decay)
- *     2) FRIDGE zone: base 0 kg + unlimited 50% capacity upgrades from absorbed fridge furniture (sandbox FridgeFactor decay)
- * - Trash module: unlocked permanently by absorbing 1 trash bin furniture
- * - Consumed furniture audit log for display in the Upgrade Info panel
- * - Atomic binary persistence (v4 format, backward-compatible with v1/v2/v3)
+ *     1) NORMAL zone: capacity provided by connected Smart Crates (+80 each)
+ *     2) FRIDGE zone: capacity provided by connected Smart Fridges (+40 each, sandbox FridgeFactor decay)
+ * - Capacity and incinerator availability are determined dynamically by physical network topology.
+ * - Supports overload protection: if storage devices are disconnected while items remain inside,
+ *   deposits are rejected while withdraw & delete remain permitted.
  */
 public final class StorageVault {
 
     public static final int ZONE_NORMAL = 0;
     public static final int ZONE_FRIDGE = 1;
 
-    public static final double BASE_NORMAL_WEIGHT = 100.0;
-    public static final double BASE_FRIDGE_WEIGHT = 0.0;
-
-    private static final int MAGIC = 0x534E3256; // "SN2V"
-    private static final int FORMAT_VERSION_V1 = 1;
-    private static final int FORMAT_VERSION_V2 = 2;
-    private static final int FORMAT_VERSION_V3 = 3;
-    private static final int FORMAT_VERSION_V4 = 4;
+    private static final int LEGACY_FORMAT_V2 = 2;
 
     private static final class ZoneStore {
-        final int zoneId;
         final Map<String, StorageEntry> entries = new LinkedHashMap<>();
         long totalItems = 0L;
         double totalWeight = 0.0;
-
-        ZoneStore(int zoneId) {
-            this.zoneId = zoneId;
-        }
 
         void clear() {
             entries.clear();
@@ -58,23 +41,9 @@ public final class StorageVault {
         }
     }
 
-    public static final class ConsumedRecord {
-        public final String kind; // NORMAL, FRIDGE, TRASH
-        public final String name;
-        public int count;
-        public double totalBonus;
-
-        public ConsumedRecord(String kind, String name, int count, double totalBonus) {
-            this.kind = kind;
-            this.name = name;
-            this.count = count;
-            this.totalBonus = totalBonus;
-        }
-    }
-
     public static final class DepositOutcome {
         public final boolean ok;
-        public final String reason; // "OK", "NULL", "OVERWEIGHT", "ZONE_LOCKED", "ERROR"
+        public final String reason; // "OK", "NULL", "NO_CRATES", "ZONE_LOCKED", "OVERWEIGHT", "ERROR"
         public final double itemWeight;
         public final double currentWeight;
         public final double maxWeight;
@@ -99,7 +68,7 @@ public final class StorageVault {
         public final double normalMaxWeight;
         public final double fridgeCurrentWeight;
         public final double fridgeMaxWeight;
-        public final boolean hasTrash;
+        public final boolean hasIncinerator;
         public final List<StorageEntry> page;
         public final Map<String, Integer> categoryCounts;
 
@@ -114,7 +83,7 @@ public final class StorageVault {
                 double normalMaxWeight,
                 double fridgeCurrentWeight,
                 double fridgeMaxWeight,
-                boolean hasTrash,
+                boolean hasIncinerator,
                 List<StorageEntry> page,
                 Map<String, Integer> categoryCounts
         ) {
@@ -128,19 +97,14 @@ public final class StorageVault {
             this.normalMaxWeight = normalMaxWeight;
             this.fridgeCurrentWeight = fridgeCurrentWeight;
             this.fridgeMaxWeight = fridgeMaxWeight;
-            this.hasTrash = hasTrash;
+            this.hasIncinerator = hasIncinerator;
             this.page = page;
             this.categoryCounts = categoryCounts;
         }
     }
 
-    private final ZoneStore normalZone = new ZoneStore(ZONE_NORMAL);
-    private final ZoneStore fridgeZone = new ZoneStore(ZONE_FRIDGE);
-    private final Map<String, ConsumedRecord> consumedRecords = new LinkedHashMap<>();
-
-    private double normalBonusWeight = 0.0;
-    private double fridgeBonusWeight = 0.0;
-    private boolean hasTrashModule = false;
+    private final ZoneStore normalZone = new ZoneStore();
+    private final ZoneStore fridgeZone = new ZoneStore();
     private boolean dirty = false;
 
     public static int parseZone(String zoneName) {
@@ -157,10 +121,6 @@ public final class StorageVault {
     public synchronized void clear() {
         normalZone.clear();
         fridgeZone.clear();
-        consumedRecords.clear();
-        normalBonusWeight = 0.0;
-        fridgeBonusWeight = 0.0;
-        hasTrashModule = false;
         dirty = false;
     }
 
@@ -168,32 +128,16 @@ public final class StorageVault {
         return dirty;
     }
 
-    public synchronized double getNormalBonusWeight() {
-        return normalBonusWeight;
-    }
-
-    public synchronized double getNormalMaxWeight() {
-        return BASE_NORMAL_WEIGHT + normalBonusWeight;
+    public synchronized void clearDirty() {
+        dirty = false;
     }
 
     public synchronized double getNormalCurrentWeight() {
         return Math.max(0.0, normalZone.totalWeight);
     }
 
-    public synchronized double getFridgeBonusWeight() {
-        return fridgeBonusWeight;
-    }
-
-    public synchronized double getFridgeMaxWeight() {
-        return BASE_FRIDGE_WEIGHT + fridgeBonusWeight;
-    }
-
     public synchronized double getFridgeCurrentWeight() {
         return Math.max(0.0, fridgeZone.totalWeight);
-    }
-
-    public synchronized double getMaxWeight(int zoneId) {
-        return (zoneId == ZONE_FRIDGE) ? getFridgeMaxWeight() : getNormalMaxWeight();
     }
 
     public synchronized double getCurrentWeight(int zoneId) {
@@ -208,68 +152,52 @@ public final class StorageVault {
         return normalZone.entries.size() + fridgeZone.entries.size();
     }
 
-    public synchronized boolean hasTrashModule() {
-        return hasTrashModule;
+    public synchronized boolean isEmptyAllZones() {
+        return normalZone.totalItems <= 0L && fridgeZone.totalItems <= 0L
+                && normalZone.entries.isEmpty() && fridgeZone.entries.isEmpty();
     }
 
-    public synchronized List<ConsumedRecord> getConsumedRecords() {
-        return new ArrayList<>(consumedRecords.values());
+    public synchronized boolean isOverloaded(double normalMaxWeight, double fridgeMaxWeight) {
+        return (getNormalCurrentWeight() > normalMaxWeight + 1e-4)
+                || (getFridgeCurrentWeight() > fridgeMaxWeight + 1e-4);
     }
 
-    /**
-     * Applies an already-validated furniture upgrade and records it in the upgrade history.
-     */
-    public synchronized void applyFurnitureUpgrade(FurnitureAnalyzer.FurnitureInfo info) {
-        if (info == null || !info.eligible) {
-            return;
-        }
-        if (FurnitureAnalyzer.KIND_TRASH.equals(info.kind)) {
-            hasTrashModule = true;
-            addConsumedRecord(FurnitureAnalyzer.KIND_TRASH, info.displayName, 0.0);
-            dirty = true;
-        } else if (FurnitureAnalyzer.KIND_FRIDGE.equals(info.kind)) {
-            fridgeBonusWeight += info.bonusCapacity;
-            addConsumedRecord(FurnitureAnalyzer.KIND_FRIDGE, info.displayName, info.bonusCapacity);
-            dirty = true;
-        } else if (FurnitureAnalyzer.KIND_NORMAL.equals(info.kind)) {
-            normalBonusWeight += info.bonusCapacity;
-            addConsumedRecord(FurnitureAnalyzer.KIND_NORMAL, info.displayName, info.bonusCapacity);
-            dirty = true;
-        }
+    public synchronized StorageEntry getEntrySnapshotInfo(int zoneId, String bucketKey) {
+        if (bucketKey == null) return null;
+        return getStore(zoneId).entries.get(bucketKey);
     }
 
-    private void addConsumedRecord(String kind, String name, double bonus) {
-        String key = kind + "|" + name;
-        ConsumedRecord rec = consumedRecords.get(key);
-        if (rec == null) {
-            rec = new ConsumedRecord(kind, name, 1, bonus);
-            consumedRecords.put(key, rec);
-        } else {
-            rec.count++;
-            rec.totalBonus += bonus;
-        }
+    public synchronized long getEntryCount(int zoneId, String bucketKey) {
+        StorageEntry entry = getStore(zoneId).entries.get(bucketKey);
+        return entry != null ? entry.getCount() : 0L;
     }
 
-    /**
-     * Captures and stores one InventoryItem into the specified zone if within capacity.
-     */
-    public synchronized DepositOutcome deposit(int zoneId, InventoryItem item) throws IOException {
-        ZoneStore store = getStore(zoneId);
-        double maxW = getMaxWeight(zoneId);
+    public synchronized DepositOutcome canDeposit(int zoneId, InventoryItem item, double maxWeight) {
         double curW = getCurrentWeight(zoneId);
-
         if (item == null) {
-            return new DepositOutcome(false, "NULL", 0.0, curW, maxW);
+            return new DepositOutcome(false, "NULL", 0.0, curW, maxWeight);
         }
-        if (zoneId == ZONE_FRIDGE && maxW <= 0.0) {
-            return new DepositOutcome(false, "ZONE_LOCKED", 0.0, curW, maxW);
+        if (maxWeight <= 0.0) {
+            String reason = (zoneId == ZONE_FRIDGE) ? "ZONE_LOCKED" : "NO_CRATES";
+            return new DepositOutcome(false, reason, 0.0, curW, maxWeight);
         }
-
         double itemW = Math.max(0.0, ItemClassifier.computeTotalWeight(item));
-        if (store.totalWeight + itemW > maxW + 1e-4) {
-            return new DepositOutcome(false, "OVERWEIGHT", itemW, curW, maxW);
+        if (curW + itemW > maxWeight + 1e-4) {
+            return new DepositOutcome(false, "OVERWEIGHT", itemW, curW, maxWeight);
+        }
+        return new DepositOutcome(true, "OK", itemW, curW, maxWeight);
+    }
+
+    /**
+     * Captures and stores one InventoryItem into the specified zone if within dynamic capacity.
+     */
+    public synchronized DepositOutcome deposit(int zoneId, InventoryItem item, double maxWeight) throws IOException {
+        DepositOutcome check = canDeposit(zoneId, item, maxWeight);
+        if (!check.ok) {
+            return check;
         }
 
+        ZoneStore store = getStore(zoneId);
         ItemClassifier.ClassifiedItem classified = ItemClassifier.classifyAndCapture(item);
         StorageEntry entry = store.entries.get(classified.bucketKey);
         if (entry == null) {
@@ -293,14 +221,20 @@ public final class StorageVault {
         store.totalItems++;
         store.totalWeight += entry.unitWeight;
         dirty = true;
-        return new DepositOutcome(true, "OK", entry.unitWeight, getCurrentWeight(zoneId), maxW);
+        return new DepositOutcome(true, "OK", entry.unitWeight, getCurrentWeight(zoneId), maxWeight);
     }
 
     /**
      * Withdraws up to {@code requestedCount} items from {@code bucketKey} in {@code zoneId}.
-     * Normal zone uses ambient decay; Fridge zone uses sandbox FridgeFactor decay (no freezer).
+     * Fridge zone uses sandbox FridgeFactor decay only when {@code coolingActive} is true.
      */
-    public synchronized int withdraw(int zoneId, String bucketKey, int requestedCount, ItemContainer targetContainer) {
+    public synchronized int withdraw(
+            int zoneId,
+            String bucketKey,
+            int requestedCount,
+            ItemContainer targetContainer,
+            boolean coolingActive
+    ) {
         if (bucketKey == null || requestedCount <= 0 || targetContainer == null) {
             return 0;
         }
@@ -310,7 +244,7 @@ public final class StorageVault {
             return 0;
         }
 
-        boolean useFridgeFactor = (zoneId == ZONE_FRIDGE);
+        boolean useFridgeFactor = (zoneId == ZONE_FRIDGE) && coolingActive;
         int withdrawn = 0;
         int limit = (int) Math.min(requestedCount, entry.getCount());
 
@@ -366,9 +300,10 @@ public final class StorageVault {
 
     /**
      * Permanently deletes up to {@code requestedCount} items from {@code bucketKey} in {@code zoneId}.
+     * Requires an active connected Smart Incinerator.
      */
-    public synchronized int deleteItems(int zoneId, String bucketKey, int requestedCount) {
-        if (!hasTrashModule || bucketKey == null || requestedCount <= 0) {
+    public synchronized int deleteItems(int zoneId, String bucketKey, int requestedCount, boolean hasIncinerator) {
+        if (!hasIncinerator || bucketKey == null || requestedCount <= 0) {
             return 0;
         }
         ZoneStore store = getStore(zoneId);
@@ -414,13 +349,11 @@ public final class StorageVault {
         }
     }
 
-    public synchronized long getEntryCount(int zoneId, String bucketKey) {
-        StorageEntry entry = getStore(zoneId).entries.get(bucketKey);
-        return entry != null ? entry.getCount() : 0L;
-    }
-
     public synchronized QueryResult query(
             int zoneId,
+            double normalMaxWeight,
+            double fridgeMaxWeight,
+            boolean hasIncinerator,
             String searchText,
             String categoryFilter,
             String sortMode,
@@ -448,8 +381,7 @@ public final class StorageVault {
             matched.add(e);
         }
 
-        Comparator<StorageEntry> cmp = buildComparator(sortMode, ascending);
-        matched.sort(cmp);
+        matched.sort(buildComparator(sortMode, ascending));
 
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(1, limit);
@@ -458,18 +390,21 @@ public final class StorageVault {
                 ? new ArrayList<>(matched.subList(safeOffset, end))
                 : new ArrayList<>();
 
+        double zoneCur = getCurrentWeight(zoneId);
+        double zoneMax = (zoneId == ZONE_FRIDGE) ? fridgeMaxWeight : normalMaxWeight;
+
         return new QueryResult(
                 zoneId,
                 matched.size(),
                 store.entries.size(),
                 store.totalItems,
-                getCurrentWeight(zoneId),
-                getMaxWeight(zoneId),
+                zoneCur,
+                zoneMax,
                 getNormalCurrentWeight(),
-                getNormalMaxWeight(),
+                normalMaxWeight,
                 getFridgeCurrentWeight(),
-                getFridgeMaxWeight(),
-                hasTrashModule,
+                fridgeMaxWeight,
+                hasIncinerator,
                 page,
                 categoryCounts
         );
@@ -514,6 +449,19 @@ public final class StorageVault {
                 break;
         }
         return ascending ? base : base.reversed();
+    }
+
+    synchronized void writeVaultPayload(DataOutputStream out) throws IOException {
+        writeZoneEntries(out, normalZone);
+        writeZoneEntries(out, fridgeZone);
+    }
+
+    synchronized void readVaultPayload(DataInputStream in, int version, double fallbackNow, boolean hasFridgeZoneInStream) throws IOException {
+        readZoneEntries(in, normalZone, version, fallbackNow);
+        if (hasFridgeZoneInStream) {
+            readZoneEntries(in, fridgeZone, version, fallbackNow);
+        }
+        dirty = false;
     }
 
     private static void writeZoneEntries(DataOutputStream out, ZoneStore store) throws IOException {
@@ -565,7 +513,7 @@ public final class StorageVault {
                 int blobCount = in.readInt();
                 for (int b = 0; b < blobCount; b++) {
                     int worldVersion = in.readInt();
-                    double storedHours = (version >= FORMAT_VERSION_V2) ? in.readDouble() : fallbackNow;
+                    double storedHours = (version >= LEGACY_FORMAT_V2) ? in.readDouble() : fallbackNow;
                     int len = in.readInt();
                     byte[] data = new byte[len];
                     in.readFully(data);
@@ -578,92 +526,5 @@ public final class StorageVault {
                 }
             }
         }
-    }
-
-    public synchronized void saveToFile(Path path) throws IOException {
-        if (path == null) {
-            return;
-        }
-        Path parent = path.getParent();
-        if (parent != null && !Files.exists(parent)) {
-            Files.createDirectories(parent);
-        }
-        Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
-
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-            out.writeInt(MAGIC);
-            out.writeInt(FORMAT_VERSION_V4);
-            out.writeDouble(normalBonusWeight);
-            out.writeDouble(fridgeBonusWeight);
-            out.writeBoolean(hasTrashModule);
-
-            out.writeInt(consumedRecords.size());
-            for (ConsumedRecord rec : consumedRecords.values()) {
-                out.writeUTF(rec.kind);
-                out.writeUTF(rec.name);
-                out.writeInt(rec.count);
-                out.writeDouble(rec.totalBonus);
-            }
-
-            writeZoneEntries(out, normalZone);
-            writeZoneEntries(out, fridgeZone);
-            out.flush();
-        }
-
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicUnsupported) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
-        dirty = false;
-    }
-
-    public synchronized void loadFromFile(Path path) throws IOException {
-        clear();
-        if (path == null || !Files.exists(path)) {
-            return;
-        }
-
-        double fallbackNow = ItemClassifier.currentWorldAgeHours();
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
-            int magic = in.readInt();
-            if (magic != MAGIC) {
-                throw new IOException("Invalid StorageNetwork2 save header: 0x" + Integer.toHexString(magic));
-            }
-            int version = in.readInt();
-            if (version < FORMAT_VERSION_V1 || version > FORMAT_VERSION_V4) {
-                throw new IOException("Unsupported StorageNetwork2 save version: " + version);
-            }
-
-            if (version == FORMAT_VERSION_V4) {
-                normalBonusWeight = Math.max(0.0, in.readDouble());
-                fridgeBonusWeight = Math.max(0.0, in.readDouble());
-                hasTrashModule = in.readBoolean();
-
-                int recCount = in.readInt();
-                for (int r = 0; r < recCount; r++) {
-                    String kind = in.readUTF();
-                    String name = in.readUTF();
-                    int count = in.readInt();
-                    double totalBonus = in.readDouble();
-                    consumedRecords.put(kind + "|" + name, new ConsumedRecord(kind, name, count, totalBonus));
-                }
-
-                readZoneEntries(in, normalZone, version, fallbackNow);
-                readZoneEntries(in, fridgeZone, version, fallbackNow);
-            } else {
-                // Backward-compatible migration from v1 / v2 / v3 into normalZone
-                if (version >= FORMAT_VERSION_V2) {
-                    in.readInt();     // legacy weightTier
-                    in.readBoolean(); // legacy hasFridgeModule
-                    in.readBoolean(); // legacy hasFreezerModule
-                }
-                if (version >= FORMAT_VERSION_V3) {
-                    hasTrashModule = in.readBoolean();
-                }
-                readZoneEntries(in, normalZone, version, fallbackNow);
-            }
-        }
-        dirty = false;
     }
 }

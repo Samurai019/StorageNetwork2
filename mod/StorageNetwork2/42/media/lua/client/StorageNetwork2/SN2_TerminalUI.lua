@@ -5,6 +5,7 @@ require "ISUI/ISComboBox"
 require "ISUI/ISPanel"
 require "ISUI/ISModalDialog"
 require "StorageNetwork2/SN2_UpgradeUI"
+require "StorageNetwork2/SN2_TransferAction"
 
 SN2TerminalWindow = ISCollapsableWindow:derive("SN2TerminalWindow")
 SN2TerminalWindow.instance = nil
@@ -242,10 +243,17 @@ function SN2ItemListPanel:prerender()
     y = y + rowH
 
     if #items == 0 then
-        local hintKey = (isFridge and (win.fridgeMaxWeight or 0) <= 0)
-            and "UI_SN2_FridgeLockedHint"
-            or "UI_SN2_EmptyHint"
-        self:drawText(fitTextToWidth(sn2Text(hintKey), self.width - 28, UIFont.Small), 14, y + 14, 0.68, 0.70, 0.74, 1.0, UIFont.Small)
+        local hintKey
+        if win.networkConflict then
+            hintKey = "UI_SN2_NetworkConflictBanner"
+        elseif isFridge and (win.fridgeMaxWeight or 0) <= 0 then
+            hintKey = "UI_SN2_FridgeLockedHint"
+        elseif (not isFridge) and (win.normalMaxWeight or 0) <= 0 then
+            hintKey = "UI_SN2_NormalNoCrateHint"
+        else
+            hintKey = "UI_SN2_EmptyHint"
+        end
+        self:drawText(fitTextToWidth(sn2Text(hintKey), self.width - 28, UIFont.Small), 14, y + 14, 0.72, 0.75, 0.80, 1.0, UIFont.Small)
         return
     end
 
@@ -459,12 +467,14 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
     o.totalTypes = 0
     o.totalItems = 0
     o.currentWeight = 0
-    o.maxWeight = 100
+    o.maxWeight = 0
     o.normalCurrentWeight = 0
-    o.normalMaxWeight = 100
+    o.normalMaxWeight = 0
     o.fridgeCurrentWeight = 0
     o.fridgeMaxWeight = 0
-    o.hasTrash = false
+    o.hasIncinerator = false
+    o.networkOverloaded = false
+    o.networkConflict = false
     o.lastQueryMs = 0
     o.currentItems = {}
     o.selectedKeys = {}
@@ -481,36 +491,12 @@ function SN2TerminalWindow:getActiveZone()
 end
 
 function SN2TerminalWindow:handleDroppedDrag(targetZone)
-    if not StorageNetwork2 or ISMouseDrag.dragging == nil then return end
+    if not StorageNetwork2 or ISMouseDrag.dragging == nil or not self.terminalObj then return end
     local player = getSpecificPlayer(self.playerNum)
     if not player then return end
 
     local dragged = ISInventoryPane.getActualItems(ISMouseDrag.dragging)
     local zone = targetZone or self:getActiveZone()
-    local deposited = 0
-    local rejectedOverweight = 0
-    local lockedFridge = false
-    local lastWeightStr = ""
-
-    if dragged then
-        for _, it in ipairs(dragged) do
-            if it and not player:isEquipped(it) and not player:isAttachedItem(it) then
-                local container = it:getContainer()
-                if container then
-                    local res = StorageNetwork2.depositItem(player, container, it, zone)
-                    if res and res.ok then
-                        deposited = deposited + 1
-                    elseif res and res.reason == "ZONE_LOCKED" then
-                        lockedFridge = true
-                        break
-                    elseif res and res.reason == "OVERWEIGHT" then
-                        rejectedOverweight = rejectedOverweight + 1
-                        lastWeightStr = string.format("%.2f / %.1f", res.currentWeight or 0, res.maxWeight or 0)
-                    end
-                end
-            end
-        end
-    end
 
     if ISMouseDrag.draggingFocus then
         if ISMouseDrag.draggingFocus.draggedItems then
@@ -521,17 +507,9 @@ function SN2TerminalWindow:handleDroppedDrag(targetZone)
     ISMouseDrag.draggingFocus = nil
     ISMouseDrag.dragging = nil
 
-    if deposited > 0 then
-        StorageNetwork2.save()
+    if dragged and #dragged > 0 then
+        SN2_QueueDeposit(player, self.terminalObj, dragged, zone)
     end
-    if lockedFridge then
-        self.statusMessage = sn2Text("UI_SN2_DepositFridgeLocked")
-    elseif rejectedOverweight > 0 then
-        self.statusMessage = sn2Text("UI_SN2_DepositOverweight", deposited, rejectedOverweight, lastWeightStr)
-    elseif deposited > 0 then
-        self.statusMessage = sn2Text("UI_SN2_DepositDone", deposited)
-    end
-    self:refreshData()
 end
 
 function SN2TerminalWindow:getSelectedCount()
@@ -681,7 +659,7 @@ function SN2TerminalWindow:createChildren()
     self.refreshBtn:initialise()
     self:addChild(self.refreshBtn)
 
-    self.upgradeBtn = ISButton:new(230, 440, 84, ctrlH, sn2Text("UI_SN2_UpgradesBtn"), self, SN2TerminalWindow.onOpenUpgrades)
+    self.upgradeBtn = ISButton:new(230, 440, 84, ctrlH, sn2Text("UI_SN2_NetworkStatusBtn"), self, SN2TerminalWindow.onOpenUpgrades)
     self.upgradeBtn:initialise()
     self:addChild(self.upgradeBtn)
 
@@ -805,7 +783,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.pageLabelX = bx
     self.pageLabelY = actionRow1Y + math.floor((ctrlH - fontH) / 2)
 
-    local upgW = math.max(84, measureW(sn2Text("UI_SN2_UpgradesBtn")) + 20)
+    local upgW = math.max(84, measureW(sn2Text("UI_SN2_NetworkStatusBtn")) + 20)
     local upgX = self.width - pad - upgW
     self.upgradeBtn:setX(upgX)
     self.upgradeBtn:setY(actionRow1Y)
@@ -865,7 +843,7 @@ function SN2TerminalWindow:onResize()
 end
 
 function SN2TerminalWindow:onOpenUpgrades()
-    SN2UpgradeWindow.openOrFocus(self.playerNum)
+    SN2UpgradeWindow.openOrFocus(self.playerNum, self.terminalObj)
 end
 
 function SN2TerminalWindow:checkTerminalGuard()
@@ -880,6 +858,14 @@ function SN2TerminalWindow:checkTerminalGuard()
         player:Say(sn2Text("UI_SN2_ClosedNoPower"))
         self:close()
         return
+    end
+    if StorageNetwork2 then
+        local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
+        if st and st.conflict then
+            player:Say(sn2Text("UI_SN2_ClosedConflict"))
+            self:close()
+            return
+        end
     end
     local dx = player:getX() - (sq:getX() + 0.5)
     local dy = player:getY() - (sq:getY() + 0.5)
@@ -916,12 +902,18 @@ function SN2TerminalWindow:render()
         self:drawText(fitTextToWidth(self.cachedPageLine, self.pageLabelMaxW, UIFont.Small), self.pageLabelX, self.pageLabelY, 0.72, 0.80, 0.88, 1.0, UIFont.Small)
     end
     local maxFooterW = self.width - 24
-    self:drawText(fitTextToWidth(self.cachedStatsLine or "", maxFooterW, UIFont.Small), 12, self.footerY, 0.65, 0.85, 1.0, 1.0, UIFont.Small)
+    local sr, sg, sb = 0.65, 0.85, 1.0
+    if self.networkConflict then
+        sr, sg, sb = 1.0, 0.25, 0.25
+    elseif self.networkOverloaded then
+        sr, sg, sb = 1.0, 0.42, 0.30
+    end
+    self:drawText(fitTextToWidth(self.cachedStatsLine or "", maxFooterW, UIFont.Small), 12, self.footerY, sr, sg, sb, 1.0, UIFont.Small)
     self:drawText(fitTextToWidth(self.statusMessage or "", maxFooterW, UIFont.Small), 12, self.footerY + fontH + 4, 0.85, 0.90, 0.80, 1.0, UIFont.Small)
 end
 
 function SN2TerminalWindow:refreshData()
-    if not StorageNetwork2 then
+    if not StorageNetwork2 or not self.terminalObj then
         self.currentItems = {}
         self.cachedStatsLine = ""
         self.cachedPageLine = ""
@@ -932,6 +924,7 @@ function SN2TerminalWindow:refreshData()
     local pageSize = self.pageSize or 14
     local sortMode = SORT_MODES[self.sortIndex].key
     local res = StorageNetwork2.query(
+        self.terminalObj,
         self.activeZone,
         self.searchText or "",
         self.categoryFilter or "ALL",
@@ -949,19 +942,22 @@ function SN2TerminalWindow:refreshData()
     self.currentWeight = res.currentWeight or 0
     self.maxWeight = res.maxWeight or 0
     self.normalCurrentWeight = res.normalCurrentWeight or 0
-    self.normalMaxWeight = res.normalMaxWeight or 100
+    self.normalMaxWeight = res.normalMaxWeight or 0
     self.fridgeCurrentWeight = res.fridgeCurrentWeight or 0
     self.fridgeMaxWeight = res.fridgeMaxWeight or 0
-    self.hasTrash = (res.hasTrash == true)
+    self.hasIncinerator = (res.hasIncinerator == true)
+    self.networkOverloaded = (res.overloaded == true)
+    self.networkConflict = (res.conflict == true)
     self.lastQueryMs = res.elapsedMs or 0
 
     if self.deleteBtn then
-        self.deleteBtn:setVisible(self.hasTrash)
+        self.deleteBtn:setVisible(self.hasIncinerator and not self.networkConflict)
     end
 
     if self.offset > 0 and self.offset >= self.totalMatched then
         self.offset = math.max(0, math.floor((self.totalMatched - 1) / pageSize) * pageSize)
         res = StorageNetwork2.query(
+            self.terminalObj,
             self.activeZone,
             self.searchText or "",
             self.categoryFilter or "ALL",
@@ -1001,6 +997,11 @@ function SN2TerminalWindow:refreshData()
         weightStr,
         string.format("%.2f", self.lastQueryMs or 0)
     )
+    if self.networkConflict then
+        self.cachedStatsLine = sn2Text("UI_SN2_StatsConflictTag") .. " | " .. self.cachedStatsLine
+    elseif self.networkOverloaded then
+        self.cachedStatsLine = sn2Text("UI_SN2_StatsOverloadTag") .. " | " .. self.cachedStatsLine
+    end
 
     if self.categoryCombo then
         local prevFilter = self.categoryFilter or "ALL"
@@ -1023,7 +1024,7 @@ function SN2TerminalWindow:refreshData()
     end
 
     if SN2UpgradeWindow.instance and SN2UpgradeWindow.instance:getIsVisible() then
-        SN2UpgradeWindow.instance:refreshStatus()
+        SN2UpgradeWindow.instance:refreshStatus(self.terminalObj)
     end
 end
 
@@ -1076,7 +1077,7 @@ function SN2TerminalWindow:onToggleOrder()
 end
 
 function SN2TerminalWindow:withdrawSelected(qty)
-    if not StorageNetwork2 then return end
+    if not StorageNetwork2 or not self.terminalObj then return end
 
     local keys = {}
     for k, v in pairs(self.selectedKeys) do
@@ -1091,43 +1092,15 @@ function SN2TerminalWindow:withdrawSelected(qty)
 
     local player = getSpecificPlayer(self.playerNum)
     if not player then return end
-    local inv = player:getInventory()
 
-    local requested = (qty < 0) and 99999999 or qty
-    if requested <= 0 then return end
+    local requested = (qty < 0) and -1 or qty
+    if requested == 0 then return end
 
-    local totalWithdrawn = 0
-    local groupsWithdrawn = 0
-    local totalMs = 0
-    local lastRem = 0
-
-    for _, key in ipairs(keys) do
-        local res = StorageNetwork2.withdraw(self.activeZone, key, requested, inv)
-        if res then
-            local w = math.floor(res.withdrawn or 0)
-            local rem = math.floor(res.remaining or 0)
-            totalMs = totalMs + (res.elapsedMs or 0)
-            lastRem = rem
-            if w > 0 then
-                totalWithdrawn = totalWithdrawn + w
-                groupsWithdrawn = groupsWithdrawn + 1
-            end
-            if rem <= 0 then
-                self.selectedKeys[key] = nil
-            end
-        end
-    end
-
-    if #keys == 1 then
-        self.statusMessage = sn2Text("UI_SN2_WithdrawDone", totalWithdrawn, lastRem, string.format("%.2f", totalMs))
-    else
-        self.statusMessage = sn2Text("UI_SN2_BatchWithdrawDone", groupsWithdrawn, totalWithdrawn, string.format("%.2f", totalMs))
-    end
-    self:refreshData()
+    SN2_QueueWithdraw(player, self.terminalObj, self.activeZone, keys, requested)
 end
 
 function SN2TerminalWindow:onRequestDeleteSelected()
-    if not StorageNetwork2 or not self.hasTrash then return end
+    if not StorageNetwork2 or not self.terminalObj or not self.hasIncinerator or self.networkConflict then return end
 
     local keys = {}
     for k, v in pairs(self.selectedKeys) do
@@ -1167,13 +1140,13 @@ end
 
 function SN2TerminalWindow:onConfirmDeleteSelected(button, keys)
     if not button or button.internal ~= "YES" then return end
-    if not StorageNetwork2 or not keys then return end
+    if not StorageNetwork2 or not self.terminalObj or not keys then return end
 
     local totalDeleted = 0
     local groupsDeleted = 0
     local totalMs = 0
     for _, key in ipairs(keys) do
-        local res = StorageNetwork2.deleteItems(self.activeZone, key, 99999999)
+        local res = StorageNetwork2.deleteItems(self.terminalObj, self.activeZone, key, 99999999)
         if res then
             local d = math.floor(res.deleted or 0)
             totalMs = totalMs + (res.elapsedMs or 0)

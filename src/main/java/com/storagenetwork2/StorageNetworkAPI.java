@@ -7,12 +7,12 @@ import zombie.ZomboidFileSystem;
 import zombie.characters.IsoGameCharacter;
 import zombie.inventory.InventoryItem;
 import zombie.inventory.ItemContainer;
+import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -22,7 +22,7 @@ import java.util.Map;
 public class StorageNetworkAPI {
 
     private static final String SAVE_FILENAME = "StorageNetwork2.dat";
-    private static final StorageVault VAULT = new StorageVault();
+    private static final NetworkVaultManager VAULTS = new NetworkVaultManager();
 
     private static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
@@ -46,34 +46,36 @@ public class StorageNetworkAPI {
     }
 
     public static boolean ensureSpritesRegistered() {
-        return TerminalSpriteRegistry.ensureRegistered();
+        return DeviceSpriteRegistry.ensureRegistered();
     }
 
-    public static String getTerminalSpriteName(String dir, boolean powered) {
-        return TerminalSpriteRegistry.spriteName(dir, powered);
+    public static String getDeviceBaseSprite(String type, String dir, int cableMask) {
+        return DeviceSpriteRegistry.baseSpriteName(type, dir, cableMask);
     }
 
-    public static boolean applyTerminalSprite(IsoObject obj, String dir, boolean powered) {
-        return TerminalSpriteRegistry.applyToObject(obj, dir, powered);
+    public static String allocateNetworkId() {
+        return VAULTS.allocateNetworkId();
+    }
+
+    public static String migrateLegacyTerminalIfNeeded(IsoObject obj) {
+        return NetworkTopology.ensureTerminalIdentity(obj, VAULTS);
     }
 
     public static boolean onGameStart() {
-        TerminalSpriteRegistry.ensureRegistered();
-        VAULT.clear();
+        DeviceSpriteRegistry.ensureRegistered();
+        VAULTS.clear();
         Path path = resolveSavePath();
         if (path == null) {
             System.out.println("[StorageNetwork2] onGameStart: no active save path resolved yet.");
             return false;
         }
         try {
-            VAULT.loadFromFile(path);
-            System.out.println("[StorageNetwork2] Loaded " + VAULT.getTotalItemsAllZones() + " items ("
-                    + VAULT.getTotalTypesAllZones() + " buckets, normal=" + round2(VAULT.getNormalCurrentWeight()) + "/"
-                    + round2(VAULT.getNormalMaxWeight()) + " kg, fridge=" + round2(VAULT.getFridgeCurrentWeight()) + "/"
-                    + round2(VAULT.getFridgeMaxWeight()) + " kg, trash=" + VAULT.hasTrashModule() + ") from " + path);
+            VAULTS.loadFromFile(path);
+            System.out.println("[StorageNetwork2] Loaded " + VAULTS.getTotalItemsAllNetworks()
+                    + " items across " + VAULTS.getNetworkCount() + " network(s) from " + path);
             return true;
         } catch (IOException e) {
-            System.err.println("[StorageNetwork2] Failed to load vault from " + path + ": " + e.getMessage());
+            System.err.println("[StorageNetwork2] Failed to load vaults from " + path + ": " + e.getMessage());
             e.printStackTrace();
             return false;
         }
@@ -85,93 +87,167 @@ public class StorageNetworkAPI {
             return false;
         }
         try {
-            VAULT.saveToFile(path);
+            VAULTS.saveToFile(path);
             return true;
         } catch (IOException e) {
-            System.err.println("[StorageNetwork2] Failed to save vault to " + path + ": " + e.getMessage());
+            System.err.println("[StorageNetwork2] Failed to save vaults to " + path + ": " + e.getMessage());
             e.printStackTrace();
             return false;
         }
     }
 
     public static boolean saveIfDirty() {
-        if (!VAULT.isDirty()) {
+        if (!VAULTS.isDirty()) {
             return true;
         }
         return save();
     }
 
-    /**
-     * Inspects a Moveable furniture item to see what terminal upgrade it can provide.
-     */
-    public static KahluaTable inspectFurnitureUpgrade(InventoryItem item) {
-        FurnitureAnalyzer.FurnitureInfo info = FurnitureAnalyzer.analyze(item, VAULT.hasTrashModule());
+    public static void refreshNetworkAtSquare(IsoGridSquare sq) {
+        NetworkTopology.refreshNeighborhood(sq, VAULTS);
+    }
+
+    public static void refreshNetworkForObject(IsoObject obj) {
+        if (obj == null) return;
+        IsoGridSquare sq = obj.getSquare();
+        if (sq != null) {
+            NetworkTopology.refreshNeighborhood(sq, VAULTS);
+        }
+    }
+
+    public static void pulseNetworkTransferLights(IsoObject terminalObj, boolean active, String zoneName) {
+        NetworkTopology.pulseTransferLights(terminalObj, active, zoneName, VAULTS);
+    }
+
+    public static boolean isTerminalEmpty(IsoObject terminalObj) {
+        if (terminalObj == null) return true;
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getIfPresent(netId);
+        return vault == null || vault.isEmptyAllZones();
+    }
+
+    public static void onTerminalRemoved(String networkId) {
+        VAULTS.removeVault(networkId);
+        saveIfDirty();
+    }
+
+    private static NetworkTopology.TopologyInfo scanTerminal(IsoObject terminalObj) {
+        if (terminalObj == null) return new NetworkTopology.TopologyInfo();
+        NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        IsoGridSquare sq = terminalObj.getSquare();
+        if (sq == null) return new NetworkTopology.TopologyInfo();
+        return NetworkTopology.scanFromSquare(sq, VAULTS);
+    }
+
+    public static KahluaTable inspectTerminalState(IsoObject terminalObj) {
         KahluaTable res = LuaManager.platform.newTable();
-        res.rawset("eligible", info.eligible);
-        res.rawset("kind", info.kind);
-        res.rawset("name", info.displayName);
-        res.rawset("rawCapacity", round2(info.rawCapacity));
-        res.rawset("bonusCapacity", round2(info.bonusCapacity));
+        if (terminalObj == null || terminalObj.getSquare() == null) {
+            res.rawset("valid", false);
+            return res;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        StorageVault vault = VAULTS.getIfPresent(netId);
+
+        double normalCur = vault != null ? vault.getNormalCurrentWeight() : 0.0;
+        double fridgeCur = vault != null ? vault.getFridgeCurrentWeight() : 0.0;
+        boolean overloaded = !info.conflict && vault != null && vault.isOverloaded(info.normalMaxWeight, info.fridgeMaxWeight);
+        boolean isEmpty = (vault == null || vault.isEmptyAllZones());
+
+        res.rawset("valid", true);
+        res.rawset("networkId", netId);
+        res.rawset("powered", info.powered);
+        res.rawset("conflict", info.conflict);
+        res.rawset("terminalCount", (double) info.terminals.size());
+        res.rawset("overloaded", overloaded);
+        res.rawset("crateCount", (double) info.crates.size());
+        res.rawset("fridgeCount", (double) info.fridges.size());
+        res.rawset("incineratorCount", (double) info.incinerators.size());
+        res.rawset("cableCount", (double) info.cables.size());
+        res.rawset("normalCurrentWeight", round2(normalCur));
+        res.rawset("normalMaxWeight", round2(info.normalMaxWeight));
+        res.rawset("fridgeCurrentWeight", round2(fridgeCur));
+        res.rawset("fridgeMaxWeight", round2(info.fridgeMaxWeight));
+        res.rawset("hasIncinerator", info.hasIncinerator);
+        res.rawset("isEmpty", isEmpty);
+        res.rawset("totalItems", (double) (vault != null ? vault.getTotalItemsAllZones() : 0L));
         return res;
     }
 
-    /**
-     * Consumes a Moveable furniture item from container to permanently upgrade the terminal.
-     */
-    public static KahluaTable consumeFurnitureUpgrade(IsoGameCharacter player, ItemContainer container, InventoryItem item) {
+    public static KahluaTable canDepositItem(IsoObject terminalObj, String zoneName, InventoryItem item) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (container == null || item == null) {
+        if (terminalObj == null || item == null) {
             res.rawset("ok", false);
             res.rawset("reason", "NULL");
             return res;
         }
-        if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        if (info.conflict) {
             res.rawset("ok", false);
-            res.rawset("reason", "EQUIPPED");
+            res.rawset("reason", "CONFLICT");
+            return res;
+        }
+        if (!info.powered) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NO_POWER");
             return res;
         }
 
-        FurnitureAnalyzer.FurnitureInfo info = FurnitureAnalyzer.analyze(item, VAULT.hasTrashModule());
-        if (!info.eligible) {
-            res.rawset("ok", false);
-            res.rawset("reason", "NOT_ELIGIBLE");
-            return res;
-        }
-
-        VAULT.applyFurnitureUpgrade(info);
-        container.Remove(item);
-        container.setDrawDirty(true);
-        save();
-
-        res.rawset("ok", true);
-        res.rawset("reason", "OK");
-        res.rawset("kind", info.kind);
-        res.rawset("name", info.displayName);
-        res.rawset("bonusCapacity", round2(info.bonusCapacity));
-        res.rawset("normalMaxWeight", round2(VAULT.getNormalMaxWeight()));
-        res.rawset("fridgeMaxWeight", round2(VAULT.getFridgeMaxWeight()));
-        res.rawset("hasTrash", VAULT.hasTrashModule());
-        return res;
-    }
-
-    /**
-     * Deposits a single item into the specified zone ("NORMAL" or "FRIDGE").
-     */
-    public static KahluaTable depositItem(IsoGameCharacter player, ItemContainer container, InventoryItem item, String zoneName) {
-        KahluaTable res = LuaManager.platform.newTable();
-        if (container == null || item == null) {
-            res.rawset("ok", false);
-            res.rawset("reason", "NULL");
-            return res;
-        }
-        if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
-            res.rawset("ok", false);
-            res.rawset("reason", "EQUIPPED");
-            return res;
-        }
         int zoneId = StorageVault.parseZone(zoneName);
+        double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault.DepositOutcome out = vault.canDeposit(zoneId, item, maxW);
+
+        res.rawset("ok", out.ok);
+        res.rawset("reason", out.reason);
+        res.rawset("itemWeight", round2(out.itemWeight));
+        res.rawset("currentWeight", round2(out.currentWeight));
+        res.rawset("maxWeight", round2(out.maxWeight));
+        return res;
+    }
+
+    /**
+     * Deposits a single item into the specified zone ("NORMAL" or "FRIDGE") of the terminal's network.
+     */
+    public static KahluaTable depositItem(
+            IsoObject terminalObj,
+            IsoGameCharacter player,
+            ItemContainer container,
+            InventoryItem item,
+            String zoneName
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null || container == null || item == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NULL");
+            return res;
+        }
+        if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
+            res.rawset("ok", false);
+            res.rawset("reason", "EQUIPPED");
+            return res;
+        }
+
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        if (info.conflict) {
+            res.rawset("ok", false);
+            res.rawset("reason", "CONFLICT");
+            return res;
+        }
+        if (!info.powered) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NO_POWER");
+            return res;
+        }
+
+        int zoneId = StorageVault.parseZone(zoneName);
+        double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getOrCreate(netId);
+
         try {
-            StorageVault.DepositOutcome out = VAULT.deposit(zoneId, item);
+            StorageVault.DepositOutcome out = vault.deposit(zoneId, item, maxW);
             res.rawset("ok", out.ok);
             res.rawset("reason", out.reason);
             res.rawset("itemWeight", round2(out.itemWeight));
@@ -190,71 +266,122 @@ public class StorageNetworkAPI {
         }
     }
 
-    public static KahluaTable withdraw(String zoneName, String bucketKey, int count, ItemContainer targetContainer) {
-        long startNs = System.nanoTime();
+    public static KahluaTable getWithdrawEntryInfo(IsoObject terminalObj, String zoneName, String bucketKey) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null || bucketKey == null) {
+            res.rawset("exists", false);
+            return res;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getIfPresent(netId);
+        if (vault == null) {
+            res.rawset("exists", false);
+            return res;
+        }
         int zoneId = StorageVault.parseZone(zoneName);
-        int withdrawn = VAULT.withdraw(zoneId, bucketKey, count, targetContainer);
+        StorageEntry entry = vault.getEntrySnapshotInfo(zoneId, bucketKey);
+        if (entry == null || entry.isEmpty()) {
+            res.rawset("exists", false);
+            return res;
+        }
+        res.rawset("exists", true);
+        res.rawset("count", (double) entry.getCount());
+        res.rawset("unitWeight", round2(entry.unitWeight));
+        res.rawset("displayName", entry.displayName);
+        res.rawset("fullType", entry.fullType);
+        return res;
+    }
+
+    public static KahluaTable withdraw(
+            IsoObject terminalObj,
+            String zoneName,
+            String bucketKey,
+            int count,
+            ItemContainer targetContainer
+    ) {
+        long startNs = System.nanoTime();
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null) {
+            res.rawset("withdrawn", 0.0);
+            res.rawset("remaining", 0.0);
+            return res;
+        }
+
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        if (info.conflict || !info.powered) {
+            res.rawset("withdrawn", 0.0);
+            res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", info.conflict ? "CONFLICT" : "NO_POWER");
+            return res;
+        }
+
+        int zoneId = StorageVault.parseZone(zoneName);
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getOrCreate(netId);
+        boolean coolingActive = !info.fridges.isEmpty();
+
+        int withdrawn = vault.withdraw(zoneId, bucketKey, count, targetContainer, coolingActive);
         if (withdrawn > 0) {
             save();
         }
         double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+        double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
 
-        KahluaTable res = LuaManager.platform.newTable();
         res.rawset("withdrawn", (double) withdrawn);
-        res.rawset("remaining", (double) VAULT.getEntryCount(zoneId, bucketKey));
-        res.rawset("currentWeight", round2(VAULT.getCurrentWeight(zoneId)));
-        res.rawset("maxWeight", round2(VAULT.getMaxWeight(zoneId)));
+        res.rawset("remaining", (double) vault.getEntryCount(zoneId, bucketKey));
+        res.rawset("currentWeight", round2(vault.getCurrentWeight(zoneId)));
+        res.rawset("maxWeight", round2(maxW));
+        res.rawset("overloaded", vault.isOverloaded(info.normalMaxWeight, info.fridgeMaxWeight));
         res.rawset("elapsedMs", round2(elapsedMs));
         return res;
     }
 
-    public static KahluaTable deleteItems(String zoneName, String bucketKey, int count) {
+    public static KahluaTable deleteItems(IsoObject terminalObj, String zoneName, String bucketKey, int count) {
         long startNs = System.nanoTime();
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null) {
+            res.rawset("deleted", 0.0);
+            res.rawset("remaining", 0.0);
+            return res;
+        }
+
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        if (info.conflict || !info.powered || !info.hasIncinerator) {
+            res.rawset("deleted", 0.0);
+            res.rawset("remaining", 0.0);
+            return res;
+        }
+
         int zoneId = StorageVault.parseZone(zoneName);
-        int deleted = VAULT.deleteItems(zoneId, bucketKey, count);
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        StorageVault vault = VAULTS.getOrCreate(netId);
+        int deleted = vault.deleteItems(zoneId, bucketKey, count, info.hasIncinerator);
         if (deleted > 0) {
             save();
+            NetworkTopology.refreshComponentVisuals(terminalObj.getSquare(), VAULTS);
         }
         double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+        double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
 
-        KahluaTable res = LuaManager.platform.newTable();
         res.rawset("deleted", (double) deleted);
-        res.rawset("remaining", (double) VAULT.getEntryCount(zoneId, bucketKey));
-        res.rawset("currentWeight", round2(VAULT.getCurrentWeight(zoneId)));
-        res.rawset("maxWeight", round2(VAULT.getMaxWeight(zoneId)));
+        res.rawset("remaining", (double) vault.getEntryCount(zoneId, bucketKey));
+        res.rawset("currentWeight", round2(vault.getCurrentWeight(zoneId)));
+        res.rawset("maxWeight", round2(maxW));
         res.rawset("elapsedMs", round2(elapsedMs));
         return res;
     }
 
-    public static KahluaTable getUpgradeStatus() {
-        KahluaTable res = LuaManager.platform.newTable();
-        res.rawset("normalBaseWeight", round2(StorageVault.BASE_NORMAL_WEIGHT));
-        res.rawset("normalBonusWeight", round2(VAULT.getNormalBonusWeight()));
-        res.rawset("normalMaxWeight", round2(VAULT.getNormalMaxWeight()));
-        res.rawset("normalCurrentWeight", round2(VAULT.getNormalCurrentWeight()));
-        res.rawset("fridgeBonusWeight", round2(VAULT.getFridgeBonusWeight()));
-        res.rawset("fridgeMaxWeight", round2(VAULT.getFridgeMaxWeight()));
-        res.rawset("fridgeCurrentWeight", round2(VAULT.getFridgeCurrentWeight()));
-        res.rawset("hasTrash", VAULT.hasTrashModule());
+    public static KahluaTable getNetworkStatus(IsoObject terminalObj) {
+        KahluaTable res = inspectTerminalState(terminalObj);
+        res.rawset("crateCapacityEach", NetworkTopology.CAPACITY_PER_CRATE);
+        res.rawset("fridgeCapacityEach", NetworkTopology.CAPACITY_PER_FRIDGE);
         res.rawset("fridgeFactor", (double) ItemClassifier.getSandboxFridgeFactor());
         res.rawset("foodRotSpeed", (double) ItemClassifier.getSandboxFoodRotSpeed());
-
-        KahluaTable recTable = LuaManager.platform.newTable();
-        List<StorageVault.ConsumedRecord> records = VAULT.getConsumedRecords();
-        int idx = 1;
-        for (StorageVault.ConsumedRecord r : records) {
-            KahluaTable row = LuaManager.platform.newTable();
-            row.rawset("kind", r.kind);
-            row.rawset("name", r.name);
-            row.rawset("count", (double) r.count);
-            row.rawset("totalBonus", round2(r.totalBonus));
-            recTable.rawset(idx++, row);
-        }
-        res.rawset("records", recTable);
         return res;
     }
 
     public static KahluaTable query(
+            IsoObject terminalObj,
             String zoneName,
             String searchText,
             String categoryFilter,
@@ -265,11 +392,37 @@ public class StorageNetworkAPI {
     ) {
         long startNs = System.nanoTime();
         int zoneId = StorageVault.parseZone(zoneName);
-        StorageVault.QueryResult qr = VAULT.query(zoneId, searchText, categoryFilter, sortMode, ascending, offset, limit);
+
+        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        String netId = (terminalObj != null) ? NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS) : "";
+        StorageVault vault = (!netId.isEmpty()) ? VAULTS.getOrCreate(netId) : new StorageVault();
+
+        StorageVault.QueryResult qr = vault.query(
+                zoneId,
+                info.normalMaxWeight,
+                info.fridgeMaxWeight,
+                info.hasIncinerator,
+                searchText,
+                categoryFilter,
+                sortMode,
+                ascending,
+                offset,
+                limit
+        );
         double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+        boolean overloaded = !info.conflict && vault.isOverloaded(info.normalMaxWeight, info.fridgeMaxWeight);
 
         KahluaTable root = LuaManager.platform.newTable();
         root.rawset("zone", zoneId == StorageVault.ZONE_FRIDGE ? "FRIDGE" : "NORMAL");
+        root.rawset("networkId", netId);
+        root.rawset("powered", info.powered);
+        root.rawset("conflict", info.conflict);
+        root.rawset("overloaded", overloaded);
+        root.rawset("crateCount", (double) info.crates.size());
+        root.rawset("fridgeCount", (double) info.fridges.size());
+        root.rawset("incineratorCount", (double) info.incinerators.size());
+        root.rawset("cableCount", (double) info.cables.size());
+
         root.rawset("totalMatched", (double) qr.totalMatched);
         root.rawset("totalTypes", (double) qr.totalTypes);
         root.rawset("totalItems", (double) qr.totalItems);
@@ -279,7 +432,7 @@ public class StorageNetworkAPI {
         root.rawset("normalMaxWeight", round2(qr.normalMaxWeight));
         root.rawset("fridgeCurrentWeight", round2(qr.fridgeCurrentWeight));
         root.rawset("fridgeMaxWeight", round2(qr.fridgeMaxWeight));
-        root.rawset("hasTrash", qr.hasTrash);
+        root.rawset("hasIncinerator", qr.hasIncinerator);
         root.rawset("elapsedMs", round2(elapsedMs));
 
         KahluaTable itemsTable = LuaManager.platform.newTable();

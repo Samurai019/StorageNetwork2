@@ -22,9 +22,9 @@ local function measureW(text)
     return getTextManager():MeasureStringX(UIFont.Small, tostring(text or ""))
 end
 
-local SN2RecordListPanel = ISPanel:derive("SN2RecordListPanel")
+local SN2TopoListPanel = ISPanel:derive("SN2TopoListPanel")
 
-function SN2RecordListPanel:new(x, y, w, h, parentWin)
+function SN2TopoListPanel:new(x, y, w, h, parentWin)
     local o = ISPanel:new(x, y, w, h)
     setmetatable(o, self)
     self.__index = self
@@ -35,34 +35,34 @@ function SN2RecordListPanel:new(x, y, w, h, parentWin)
     return o
 end
 
-function SN2RecordListPanel:prerender()
+function SN2TopoListPanel:prerender()
     ISPanel.prerender(self)
-    local records = self.parentWin.recordLines or {}
+    local lines = self.parentWin.topoLines or {}
     local fontH = getTextManager():getFontHeight(UIFont.Small)
     local rowH = fontH + 6
     local y = 6
 
-    if #records == 0 then
-        self:drawText(uText("UI_SN2_UpgRecordsEmpty"), 10, y, 0.68, 0.72, 0.78, 1.0, UIFont.Small)
+    if #lines == 0 then
+        self:drawText(uText("UI_SN2_NetEmptyDevices"), 10, y, 0.68, 0.72, 0.78, 1.0, UIFont.Small)
         return
     end
 
     local maxVisible = math.max(1, math.floor((self.height - 10) / rowH))
-    self.scrollOffset = math.max(0, math.min(self.scrollOffset, math.max(0, #records - maxVisible)))
+    self.scrollOffset = math.max(0, math.min(self.scrollOffset, math.max(0, #lines - maxVisible)))
 
-    for i = self.scrollOffset + 1, math.min(#records, self.scrollOffset + maxVisible) do
-        local rec = records[i]
+    for i = self.scrollOffset + 1, math.min(#lines, self.scrollOffset + maxVisible) do
+        local rec = lines[i]
         self:drawText(rec.text, 10, y, rec.r, rec.g, rec.b, 1.0, UIFont.Small)
         y = y + rowH
     end
 end
 
-function SN2RecordListPanel:onMouseWheel(del)
-    local records = self.parentWin.recordLines or {}
+function SN2TopoListPanel:onMouseWheel(del)
+    local lines = self.parentWin.topoLines or {}
     local fontH = getTextManager():getFontHeight(UIFont.Small)
     local rowH = fontH + 6
     local maxVisible = math.max(1, math.floor((self.height - 10) / rowH))
-    local maxScroll = math.max(0, #records - maxVisible)
+    local maxScroll = math.max(0, #lines - maxVisible)
     if del > 0 then
         self.scrollOffset = math.min(maxScroll, self.scrollOffset + 1)
     elseif del < 0 then
@@ -71,17 +71,17 @@ function SN2RecordListPanel:onMouseWheel(del)
     return true
 end
 
-function SN2UpgradeWindow:new(x, y, width, height, playerNum)
+function SN2UpgradeWindow:new(x, y, width, height, playerNum, terminalObj)
     local o = ISCollapsableWindow:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
-    o.title = uText("UI_SN2_UpgradeTitle")
+    o.title = uText("UI_SN2_NetStatusTitle")
     o.playerNum = playerNum or 0
+    o.terminalObj = terminalObj
     o.resizable = false
-    o.summaryNormal = ""
-    o.summaryFridge = ""
-    o.summaryTrash = ""
-    o.recordLines = {}
+    o.summaryHealth = ""
+    o.healthColor = { r = 0.45, g = 0.95, b = 0.55 }
+    o.topoLines = {}
     return o
 end
 
@@ -91,102 +91,69 @@ function SN2UpgradeWindow:createChildren()
     local fontH = getTextManager():getFontHeight(UIFont.Small)
     local y = self:titleBarHeight() + 12
 
-    -- Measure guide lines to guarantee window is wide enough
-    local guide1 = uText("UI_SN2_UpgGuide1")
-    local guide2 = uText("UI_SN2_UpgGuide2")
-    local guide3 = uText("UI_SN2_UpgGuide3")
-    local neededW = math.max(500, measureW(guide1) + pad * 2 + 12, measureW(guide2) + pad * 2 + 12, measureW(guide3) + pad * 2 + 12)
-    local screenW = getCore():getScreenWidth()
-    self:setWidth(math.min(neededW, screenW - 40))
-
-    -- Top: Current capacity & module summary
     self.summaryY = y
-    y = y + (fontH + 6) * 3 + 10
+    y = y + fontH + 10
 
-    -- Middle: Absorbed furniture list
-    self.recordsHeaderY = y
+    self.topoHeaderY = y
     y = y + fontH + 6
-    local listH = (fontH + 6) * 7 + 12
-    self.recordList = SN2RecordListPanel:new(pad, y, self.width - pad * 2, listH, self)
-    self.recordList:initialise()
-    self:addChild(self.recordList)
-    y = y + listH + 12
 
-    -- Bottom: Upgrade & unlock guide
-    self.guideHeaderY = y
-    y = y + fontH + 6
-    self.guideStartY = y
-    y = y + (fontH + 5) * 3 + 12
+    local listH = (fontH + 6) * 5 + 14
+    self.topoList = SN2TopoListPanel:new(pad, y, self.width - pad * 2, listH, self)
+    self.topoList:initialise()
+    self:addChild(self.topoList)
+    y = y + listH + 14
 
     self:setHeight(y)
-    self:refreshStatus()
+    self:refreshStatus(self.terminalObj)
 end
 
-function SN2UpgradeWindow:refreshStatus()
-    if not StorageNetwork2 then return end
-    local st = StorageNetwork2.getUpgradeStatus()
-    if not st then return end
+function SN2UpgradeWindow:refreshStatus(terminalObj)
+    if terminalObj then
+        self.terminalObj = terminalObj
+    end
+    if not StorageNetwork2 or not self.terminalObj then return end
+    local st = StorageNetwork2.getNetworkStatus(self.terminalObj)
+    if not st or not st.valid then return end
 
-    self.summaryNormal = uText(
-        "UI_SN2_UpgSummaryNormal",
-        string.format("%.2f", st.normalCurrentWeight or 0),
-        string.format("%.1f", st.normalMaxWeight or 100),
-        string.format("%.0f", st.normalBaseWeight or 100),
-        string.format("%.1f", st.normalBonusWeight or 0)
-    )
-
-    local fridgeMax = st.fridgeMaxWeight or 0
-    if fridgeMax > 0 then
-        local f = st.fridgeFactor
-        if f == nil then f = 0.2 end
-        local effKey
-        if f <= 0.0001 then
-            effKey = "UI_SN2_FridgeEff_NoDecay"
-        elseif f <= 0.05 then
-            effKey = "UI_SN2_FridgeEff_VeryHigh"
-        elseif f <= 0.12 then
-            effKey = "UI_SN2_FridgeEff_High"
-        elseif f <= 0.22 then
-            effKey = "UI_SN2_FridgeEff_Normal"
-        elseif f <= 0.32 then
-            effKey = "UI_SN2_FridgeEff_Low"
-        else
-            effKey = "UI_SN2_FridgeEff_VeryLow"
-        end
-        self.summaryFridge = uText(
-            "UI_SN2_UpgSummaryFridgeOn",
-            string.format("%.2f", st.fridgeCurrentWeight or 0),
-            string.format("%.1f", fridgeMax),
-            uText(effKey)
-        )
+    local netId = tostring(st.networkId or "")
+    if st.conflict then
+        self.summaryHealth = uText("UI_SN2_NetHealthConflict", netId, math.floor(st.terminalCount or 2))
+        self.healthColor = { r = 1.0, g = 0.28, b = 0.28 }
+    elseif not st.powered then
+        self.summaryHealth = uText("UI_SN2_NetHealthNoPower", netId)
+        self.healthColor = { r = 0.72, g = 0.74, b = 0.78 }
+    elseif st.overloaded then
+        self.summaryHealth = uText("UI_SN2_NetHealthOverload", netId)
+        self.healthColor = { r = 1.0, g = 0.42, b = 0.28 }
     else
-        self.summaryFridge = uText("UI_SN2_UpgSummaryFridgeOff")
+        self.summaryHealth = uText("UI_SN2_NetHealthOnline", netId)
+        self.healthColor = { r = 0.35, g = 0.98, b = 0.55 }
     end
 
-    if st.hasTrash then
-        self.summaryTrash = uText("UI_SN2_UpgSummaryTrashOn")
-    else
-        self.summaryTrash = uText("UI_SN2_UpgSummaryTrashOff")
-    end
+    local crates = math.floor(st.crateCount or 0)
+    local fridges = math.floor(st.fridgeCount or 0)
+    local incins = math.floor(st.incineratorCount or 0)
+    local cables = math.floor(st.cableCount or 0)
 
-    self.recordLines = {}
-    if st.records then
-        local idx = 1
-        while st.records[idx] ~= nil do
-            local r = st.records[idx]
-            local line, cr, cg, cb
-            if r.kind == "FRIDGE" then
-                line = uText("UI_SN2_UpgRecFridge", r.name, math.floor(r.count or 1), string.format("%.1f", r.totalBonus or 0))
-                cr, cg, cb = 0.65, 0.90, 1.0
-            elseif r.kind == "TRASH" then
-                line = uText("UI_SN2_UpgRecTrash", r.name, math.floor(r.count or 1))
-                cr, cg, cb = 0.98, 0.72, 0.70
-            else
-                line = uText("UI_SN2_UpgRecNormal", r.name, math.floor(r.count or 1), string.format("%.1f", r.totalBonus or 0))
-                cr, cg, cb = 0.85, 0.95, 0.82
-            end
-            table.insert(self.recordLines, { text = line, r = cr, g = cg, b = cb })
-            idx = idx + 1
+    self.topoLines = {
+        { text = uText("UI_SN2_NetRowTerminal", math.floor(st.terminalCount or 1)), r = 0.72, g = 0.96, b = 0.88 },
+        { text = uText("UI_SN2_NetRowCrate", crates, string.format("%.1f", st.normalMaxWeight or 0)), r = 0.85, g = 0.95, b = 0.82 },
+        { text = uText("UI_SN2_NetRowFridge", fridges, string.format("%.1f", st.fridgeMaxWeight or 0)), r = 0.65, g = 0.90, b = 1.0 },
+        { text = uText("UI_SN2_NetRowIncin", incins), r = 0.98, g = 0.78, b = 0.68 },
+        { text = uText("UI_SN2_NetRowCable", cables), r = 0.82, g = 0.84, b = 0.90 },
+    }
+
+    local maxLineW = math.max(measureW(self.summaryHealth), measureW(uText("UI_SN2_NetDevicesHeader")))
+    for _, line in ipairs(self.topoLines) do
+        maxLineW = math.max(maxLineW, measureW(line.text) + 24)
+    end
+    local pad = 16
+    local screenW = getCore():getScreenWidth()
+    local targetW = math.min(math.max(460, maxLineW + pad * 2 + 12), screenW - 40)
+    if targetW ~= self.width then
+        self:setWidth(targetW)
+        if self.topoList then
+            self.topoList:setWidth(targetW - pad * 2)
         end
     end
 end
@@ -194,20 +161,10 @@ end
 function SN2UpgradeWindow:render()
     ISCollapsableWindow.render(self)
     local pad = 16
-    local fontH = getTextManager():getFontHeight(UIFont.Small)
-    local lineStep = fontH + 6
+    local hc = self.healthColor or { r = 0.45, g = 0.95, b = 0.55 }
 
-    self:drawText(self.summaryNormal or "", pad, self.summaryY, 0.85, 0.95, 0.85, 1.0, UIFont.Small)
-    self:drawText(self.summaryFridge or "", pad, self.summaryY + lineStep, 0.68, 0.90, 1.0, 1.0, UIFont.Small)
-    self:drawText(self.summaryTrash or "", pad, self.summaryY + lineStep * 2, 0.95, 0.82, 0.78, 1.0, UIFont.Small)
-
-    self:drawText(uText("UI_SN2_UpgRecordsHeader"), pad, self.recordsHeaderY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
-
-    self:drawText(uText("UI_SN2_UpgGuideHeader"), pad, self.guideHeaderY, 1.0, 0.90, 0.55, 1.0, UIFont.Small)
-    local gStep = fontH + 5
-    self:drawText(uText("UI_SN2_UpgGuide1"), pad, self.guideStartY, 0.84, 0.88, 0.92, 1.0, UIFont.Small)
-    self:drawText(uText("UI_SN2_UpgGuide2"), pad, self.guideStartY + gStep, 0.74, 0.88, 0.98, 1.0, UIFont.Small)
-    self:drawText(uText("UI_SN2_UpgGuide3"), pad, self.guideStartY + gStep * 2, 0.92, 0.82, 0.80, 1.0, UIFont.Small)
+    self:drawText(self.summaryHealth or "", pad, self.summaryY, hc.r, hc.g, hc.b, 1.0, UIFont.Small)
+    self:drawText(uText("UI_SN2_NetDevicesHeader"), pad, self.topoHeaderY, 0.78, 0.92, 1.0, 1.0, UIFont.Small)
 end
 
 function SN2UpgradeWindow:close()
@@ -216,18 +173,18 @@ function SN2UpgradeWindow:close()
     SN2UpgradeWindow.instance = nil
 end
 
-function SN2UpgradeWindow.openOrFocus(playerNum)
+function SN2UpgradeWindow.openOrFocus(playerNum, terminalObj)
     if SN2UpgradeWindow.instance and SN2UpgradeWindow.instance:getIsVisible() then
-        SN2UpgradeWindow.instance:refreshStatus()
+        SN2UpgradeWindow.instance:refreshStatus(terminalObj)
         SN2UpgradeWindow.instance:bringToTop()
         return
     end
     local core = getCore()
-    local w = 520
-    local h = 420
+    local w = 480
+    local h = 230
     local x = math.floor((core:getScreenWidth() - w) / 2)
     local y = math.floor((core:getScreenHeight() - h) / 2)
-    local win = SN2UpgradeWindow:new(x, y, w, h, playerNum)
+    local win = SN2UpgradeWindow:new(x, y, w, h, playerNum, terminalObj)
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)

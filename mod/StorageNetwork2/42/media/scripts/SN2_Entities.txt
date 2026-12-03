@@ -1,0 +1,322 @@
+module Base
+{
+    xuiSkin default
+    {
+        entity ES_SN2_SmartTerminal
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_TERMINAL,
+            Icon = media/textures/Item_SN2_Terminal.png,
+        }
+
+        entity ES_SN2_SmartCrate
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_CRATE,
+            Icon = media/textures/Item_SN2_Crate.png,
+        }
+
+        entity ES_SN2_SmartFridge
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_FRIDGE,
+            Icon = media/textures/Item_SN2_Fridge.png,
+        }
+
+        entity ES_SN2_SmartIncinerator
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_INCINERATOR,
+            Icon = media/textures/Item_SN2_Incinerator.png,
+        }
+
+        entity ES_SN2_SmartCable
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_CABLE,
+            Icon = media/textures/Item_SN2_Cable.png,
+        }
+    }
+
+    entity SN2_SmartTerminal
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartTerminal,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            isThumpable = false,
+            OnIsValid = SN2BuildCallbacks.solidOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
+            face S
+            {
+                layer
+                {
+                    row = sn2_devices_01_0,
+                }
+            }
+            face E
+            {
+                layer
+                {
+                    row = sn2_devices_01_1,
+                }
+            }
+            face N
+            {
+                layer
+                {
+                    row = sn2_devices_01_2,
+                }
+            }
+            face W
+            {
+                layer
+                {
+                    row = sn2_devices_01_3,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = MakingElectrical,
+            time = 300,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Mechanics:4;Electricity:3,
+            xpAward = Electricity:35;Mechanics:25,
+            Tooltip = Tooltip_SN2_BuildTerminal,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 tags[base:wrench] mode:keep flags[NoBrokenItems],
+                item 4 [Base.SheetMetal],
+                item 10 [Base.ElectronicsScrap],
+                item 6 [Base.ElectricWire],
+                item 2 [Base.RadioReceiver],
+                item 2 [Base.RadioTransmitter],
+                item 1 [Base.PowerBar],
+                item 1 [Base.Amplifier],
+                item 8 [Base.Screws],
+                item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
+            }
+        }
+    }
+
+    entity SN2_SmartCrate
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartCrate,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            isThumpable = false,
+            OnIsValid = SN2BuildCallbacks.crateOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
+            face SINGLE
+            {
+                layer
+                {
+                    row = sn2_devices_01_4,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = MakingElectrical,
+            time = 200,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Mechanics:4;Electricity:3,
+            xpAward = Electricity:15;Mechanics:15,
+            Tooltip = Tooltip_SN2_BuildCrate,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 tags[base:wrench] mode:keep flags[NoBrokenItems],
+                item 4 [Base.SmallSheetMetal],
+                item 2 [Base.MetalBar],
+                item 3 [Base.ElectronicsScrap],
+                item 2 [Base.ElectricWire],
+                item 6 [Base.Screws],
+                item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
+            }
+        }
+    }
+
+    entity SN2_SmartFridge
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartFridge,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            isThumpable = false,
+            OnIsValid = SN2BuildCallbacks.solidOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
+            face S
+            {
+                layer
+                {
+                    row = sn2_devices_01_8,
+                }
+            }
+            face E
+            {
+                layer
+                {
+                    row = sn2_devices_01_9,
+                }
+            }
+            face N
+            {
+                layer
+                {
+                    row = sn2_devices_01_10,
+                }
+            }
+            face W
+            {
+                layer
+                {
+                    row = sn2_devices_01_11,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = MakingElectrical,
+            time = 260,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Mechanics:4;Electricity:3,
+            xpAward = Electricity:20;Mechanics:25,
+            Tooltip = Tooltip_SN2_BuildFridge,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 tags[base:wrench] mode:keep flags[NoBrokenItems],
+                item 4 [Base.SheetMetal],
+                item 2 [Base.MetalPipe],
+                item 4 [Base.CopperScrap],
+                item 6 [Base.ElectronicsScrap],
+                item 4 [Base.ElectricWire],
+                item 4 [Base.EngineParts],
+                item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
+            }
+        }
+    }
+
+    entity SN2_SmartIncinerator
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartIncinerator,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            isThumpable = false,
+            OnIsValid = SN2BuildCallbacks.solidOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
+            face S
+            {
+                layer
+                {
+                    row = sn2_devices_01_12,
+                }
+            }
+            face E
+            {
+                layer
+                {
+                    row = sn2_devices_01_13,
+                }
+            }
+            face N
+            {
+                layer
+                {
+                    row = sn2_devices_01_14,
+                }
+            }
+            face W
+            {
+                layer
+                {
+                    row = sn2_devices_01_15,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = MakingElectrical,
+            time = 240,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Mechanics:4;Electricity:3,
+            xpAward = Electricity:20;Mechanics:20,
+            Tooltip = Tooltip_SN2_BuildIncinerator,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 tags[base:wrench] mode:keep flags[NoBrokenItems],
+                item 3 [Base.SheetMetal],
+                item 2 [Base.MetalPipe],
+                item 4 [Base.ElectronicsScrap],
+                item 3 [Base.ElectricWire],
+                item 2 [Base.EngineParts],
+                item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
+            }
+        }
+    }
+
+    entity SN2_SmartCable
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartCable,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            isProp = true,
+            isThumpable = false,
+            OnIsValid = SN2BuildCallbacks.cableOnIsValid,
+            face SINGLE
+            {
+                layer
+                {
+                    row = sn2_devices_01_16,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = BuildLowNoTool,
+            time = 80,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Electricity:2,
+            xpAward = Electricity:5,
+            Tooltip = Tooltip_SN2_BuildCable,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 [Base.ElectricWire],
+                item 1 [Base.ElectronicsScrap],
+            }
+        }
+    }
+}
