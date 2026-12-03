@@ -341,6 +341,9 @@ function SN2DepositAction:perform()
             self.character:getEmitter():playSound("PutItemInBag")
         end
         ISInventoryPage.renderDirty = true
+        if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+            SN2CraftWindow.markInstanceDirty()
+        end
     end
 
     if lockedReason or rejectedOverweight > 0 then
@@ -450,6 +453,9 @@ function SN2WithdrawAction:perform()
             self.character:getEmitter():playSound("PutItemInBag")
         end
         ISInventoryPage.renderDirty = true
+        if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+            SN2CraftWindow.markInstanceDirty()
+        end
     end
 
     local win = SN2TerminalWindow.instance

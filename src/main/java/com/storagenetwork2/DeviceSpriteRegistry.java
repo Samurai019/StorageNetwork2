@@ -25,6 +25,7 @@ public final class DeviceSpriteRegistry {
     public static final String TYPE_FRIDGE = "FRIDGE";
     public static final String TYPE_INCINERATOR = "INCINERATOR";
     public static final String TYPE_CABLE = "CABLE";
+    public static final String TYPE_WORKBENCH = "WORKBENCH";
 
     public static final String LIGHT_OFF = "OFF";
     public static final String LIGHT_GREEN = "GREEN";
@@ -47,6 +48,8 @@ public final class DeviceSpriteRegistry {
 
     public static final String SHEET_PREFIX = "sn2_devices_01_";
     public static final String LED_SHEET_PREFIX = "sn2_led_01_";
+    public static final String BENCH_SHEET_PREFIX = "sn2_bench_01_";
+    public static final String BENCH_LED_SHEET_PREFIX = "sn2_bench_led_01_";
 
     private static final String[] DIRS = { "s", "e", "n", "w" };
     private static boolean verified = false;
@@ -91,11 +94,19 @@ public final class DeviceSpriteRegistry {
             } catch (NumberFormatException ignored) {
             }
         }
+        if (spriteName.startsWith(BENCH_SHEET_PREFIX)) {
+            try {
+                int id = Integer.parseInt(spriteName.substring(BENCH_SHEET_PREFIX.length()));
+                if (id >= 0 && id <= 31) return TYPE_WORKBENCH;
+            } catch (NumberFormatException ignored) {
+            }
+        }
         if (spriteName.startsWith("sn2_term_")) return TYPE_TERMINAL;
         if (spriteName.startsWith("sn2_crate_")) return TYPE_CRATE;
         if (spriteName.startsWith("sn2_fridge_")) return TYPE_FRIDGE;
         if (spriteName.startsWith("sn2_incin_")) return TYPE_INCINERATOR;
         if (spriteName.startsWith("sn2_cable_")) return TYPE_CABLE;
+        if (spriteName.startsWith("sn2_bench_")) return TYPE_WORKBENCH;
         return "";
     }
 
@@ -110,14 +121,59 @@ public final class DeviceSpriteRegistry {
             } catch (NumberFormatException ignored) {
             }
         }
+        if (spriteName.startsWith(BENCH_SHEET_PREFIX)) {
+            try {
+                int id = Integer.parseInt(spriteName.substring(BENCH_SHEET_PREFIX.length()));
+                if (id >= 0 && id <= 31) {
+                    int base = id % 8;
+                    return DIRS[base / 2];
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
         for (String d : DIRS) {
             if (spriteName.startsWith("sn2_term_" + d + "_")
                     || spriteName.startsWith("sn2_fridge_" + d + "_")
-                    || spriteName.startsWith("sn2_incin_" + d + "_")) {
+                    || spriteName.startsWith("sn2_incin_" + d + "_")
+                    || spriteName.startsWith("sn2_bench_" + d + "_")) {
                 return d;
             }
         }
         return "";
+    }
+
+    public static int halfFromSpriteName(String spriteName) {
+        if (spriteName == null || spriteName.isEmpty()) return 0;
+        if (spriteName.startsWith(BENCH_SHEET_PREFIX)) {
+            try {
+                int id = Integer.parseInt(spriteName.substring(BENCH_SHEET_PREFIX.length()));
+                if (id >= 0 && id <= 31) {
+                    return (id % 8) & 1;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (spriteName.contains("_1_")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    public static int workbenchBaseSlot(String dir, int half) {
+        return dirIndex(dir) * 2 + (half & 1);
+    }
+
+    public static int workbenchAnimSlot(String dir, int half, int frame) {
+        int f = Math.max(0, Math.min(3, frame));
+        return f * 8 + workbenchBaseSlot(dir, half);
+    }
+
+    public static String workbenchSpriteName(String dir, int half, int frame) {
+        return BENCH_SHEET_PREFIX + workbenchAnimSlot(dir, half, frame);
+    }
+
+    public static String workbenchLedSpriteName(String dir, int half) {
+        return BENCH_LED_SHEET_PREFIX + workbenchBaseSlot(dir, half);
     }
 
     private static int slotId(String type, String dir, int cableMask) {
@@ -139,11 +195,19 @@ public final class DeviceSpriteRegistry {
     }
 
     public static String baseSpriteName(String type, String dir, int cableMask) {
-        return SHEET_PREFIX + slotId(type, dir, cableMask);
+        String t = normalizeType(type);
+        if (TYPE_WORKBENCH.equals(t)) {
+            return workbenchSpriteName(dir, cableMask & 1, 0);
+        }
+        return SHEET_PREFIX + slotId(t, dir, cableMask);
     }
 
     public static String ledSpriteName(String type, String dir, int cableMask) {
-        return LED_SHEET_PREFIX + slotId(type, dir, cableMask);
+        String t = normalizeType(type);
+        if (TYPE_WORKBENCH.equals(t)) {
+            return workbenchLedSpriteName(dir, cableMask & 1);
+        }
+        return LED_SHEET_PREFIX + slotId(t, dir, cableMask);
     }
 
     private static void ensureCrateDepthFallback(IsoSpriteManager mgr) {
@@ -184,7 +248,9 @@ public final class DeviceSpriteRegistry {
         }
         IsoSprite baseProbe = mgr.getSprite(SHEET_PREFIX + "0");
         IsoSprite ledProbe = mgr.getSprite(LED_SHEET_PREFIX + "0");
-        if (baseProbe == null || ledProbe == null) {
+        IsoSprite benchProbe = mgr.getSprite(BENCH_SHEET_PREFIX + "0");
+        IsoSprite benchLedProbe = mgr.getSprite(BENCH_LED_SHEET_PREFIX + "0");
+        if (baseProbe == null || ledProbe == null || benchProbe == null || benchLedProbe == null) {
             return false;
         }
 
@@ -209,8 +275,61 @@ public final class DeviceSpriteRegistry {
 
         verified = true;
         System.out.println(
-                "[StorageNetwork2] Verified native tilepack sprites (sn2_devices_01_0..31 & sn2_led_01_0..31), crateDepth=true"
+                "[StorageNetwork2] Verified native tilepack sprites (sn2_devices_01_0..31, sn2_led_01_0..31, "
+                        + "sn2_bench_01_0..31, sn2_bench_led_01_0..7), crateDepth=true"
         );
+        return true;
+    }
+
+    public static boolean applyWorkbenchVisual(
+            IsoObject obj,
+            String dir,
+            int half,
+            int animFrame,
+            String lightMode,
+            boolean allowSquareRecalc
+    ) {
+        if (obj == null) return false;
+        if (!verified) {
+            ensureRegistered();
+        }
+        String baseName = workbenchSpriteName(dir, half, animFrame);
+        IsoSprite baseSprite = IsoSpriteManager.instance.getSprite(baseName);
+        if (baseSprite == null) {
+            return false;
+        }
+
+        boolean needsSquareRecalc = false;
+        if (obj instanceof IsoThumpable th) {
+            if (!th.isBlockAllTheSquare() || th.isCanPassThrough() || !th.isThumpable()) {
+                th.setCanPassThrough(false);
+                th.setBlockAllTheSquare(true);
+                th.setIsThumpable(true);
+                if (th.getMaxHealth() <= 0) {
+                    th.setMaxHealth(300);
+                    th.setHealth(300);
+                }
+                needsSquareRecalc = true;
+            }
+        }
+
+        IsoSprite current = obj.getSprite();
+        if (current == null || !baseName.equals(current.getName())) {
+            obj.setSprite(baseSprite);
+            if (allowSquareRecalc) {
+                needsSquareRecalc = true;
+            }
+        }
+
+        applyLedOverlayByName(obj, workbenchLedSpriteName(dir, half), lightMode);
+
+        if (needsSquareRecalc && allowSquareRecalc) {
+            IsoGridSquare sq = obj.getSquare();
+            if (sq != null) {
+                sq.RecalcProperties();
+                sq.RecalcAllWithNeighbours(true);
+            }
+        }
         return true;
     }
 
@@ -227,6 +346,20 @@ public final class DeviceSpriteRegistry {
         }
 
         String normType = normalizeType(type);
+        if (TYPE_WORKBENCH.equals(normType)) {
+            int half = 0;
+            IsoSprite cur = obj.getSprite();
+            if (cur != null && cur.getName() != null) {
+                half = halfFromSpriteName(cur.getName());
+            } else if (obj.hasModData() && obj.getModData() != null) {
+                Object rawHalf = obj.getModData().rawget("sn2Half");
+                if (rawHalf instanceof Number n) {
+                    half = n.intValue() & 1;
+                }
+            }
+            return applyWorkbenchVisual(obj, dir, half, 0, lightMode, true);
+        }
+
         boolean isCable = TYPE_CABLE.equals(normType);
         String baseName = baseSpriteName(normType, dir, cableMask);
         IsoSprite baseSprite = IsoSpriteManager.instance.getSprite(baseName);
@@ -273,6 +406,15 @@ public final class DeviceSpriteRegistry {
             int cableMask,
             String lightMode
     ) {
+        String ledName = ledSpriteName(type, dir, cableMask);
+        applyLedOverlayByName(obj, ledName, lightMode);
+    }
+
+    public static void applyLedOverlayByName(
+            IsoObject obj,
+            String ledName,
+            String lightMode
+    ) {
         if (obj == null) return;
         String mode = (lightMode == null) ? LIGHT_OFF : lightMode;
         if (LIGHT_OFF.equals(mode)) {
@@ -280,8 +422,7 @@ public final class DeviceSpriteRegistry {
             return;
         }
 
-        String ledName = ledSpriteName(type, dir, cableMask);
-        if (IsoSpriteManager.instance.getSprite(ledName) == null) {
+        if (ledName == null || IsoSpriteManager.instance.getSprite(ledName) == null) {
             return;
         }
 

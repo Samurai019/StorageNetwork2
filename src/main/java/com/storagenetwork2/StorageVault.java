@@ -106,6 +106,7 @@ public final class StorageVault {
     private final ZoneStore normalZone = new ZoneStore();
     private final ZoneStore fridgeZone = new ZoneStore();
     private boolean dirty = false;
+    private long revision = 1L;
 
     public static int parseZone(String zoneName) {
         if (zoneName != null && "FRIDGE".equalsIgnoreCase(zoneName.trim())) {
@@ -118,10 +119,15 @@ public final class StorageVault {
         return (zoneId == ZONE_FRIDGE) ? fridgeZone : normalZone;
     }
 
+    public synchronized long getRevision() {
+        return revision;
+    }
+
     public synchronized void clear() {
         normalZone.clear();
         fridgeZone.clear();
         dirty = false;
+        revision++;
     }
 
     public synchronized boolean isDirty() {
@@ -221,6 +227,7 @@ public final class StorageVault {
         store.totalItems++;
         store.totalWeight += entry.unitWeight;
         dirty = true;
+        revision++;
         return new DepositOutcome(true, "OK", entry.unitWeight, getCurrentWeight(zoneId), maxWeight);
     }
 
@@ -235,17 +242,31 @@ public final class StorageVault {
             ItemContainer targetContainer,
             boolean coolingActive
     ) {
+        return withdrawItems(zoneId, bucketKey, requestedCount, targetContainer, coolingActive).size();
+    }
+
+    /**
+     * Withdraws up to {@code requestedCount} items into {@code targetContainer} and returns
+     * the exact restored/created {@link InventoryItem} instances in withdrawal order.
+     */
+    public synchronized List<InventoryItem> withdrawItems(
+            int zoneId,
+            String bucketKey,
+            int requestedCount,
+            ItemContainer targetContainer,
+            boolean coolingActive
+    ) {
+        List<InventoryItem> out = new ArrayList<>();
         if (bucketKey == null || requestedCount <= 0 || targetContainer == null) {
-            return 0;
+            return out;
         }
         ZoneStore store = getStore(zoneId);
         StorageEntry entry = store.entries.get(bucketKey);
         if (entry == null || entry.isEmpty()) {
-            return 0;
+            return out;
         }
 
         boolean useFridgeFactor = (zoneId == ZONE_FRIDGE) && coolingActive;
-        int withdrawn = 0;
         int limit = (int) Math.min(requestedCount, entry.getCount());
 
         if (entry.mode == StorageEntry.MODE_PURE_STACK) {
@@ -257,7 +278,7 @@ public final class StorageVault {
                     entry.takePureCount(1L);
                     store.totalItems--;
                     store.totalWeight = Math.max(0.0, store.totalWeight - entry.unitWeight);
-                    withdrawn++;
+                    out.add(created);
                 } catch (IOException ex) {
                     System.err.println("[StorageNetwork2] Failed to create pure item " + entry.fullType + ": " + ex.getMessage());
                     break;
@@ -275,7 +296,7 @@ public final class StorageVault {
                     targetContainer.AddItem(restored);
                     store.totalItems--;
                     store.totalWeight = Math.max(0.0, store.totalWeight - entry.unitWeight);
-                    withdrawn++;
+                    out.add(restored);
                 } catch (IOException ex) {
                     entry.pushSnapshot(blob);
                     System.err.println("[StorageNetwork2] Failed to restore snapshot " + entry.fullType + ": " + ex.getMessage());
@@ -291,11 +312,63 @@ public final class StorageVault {
             store.totalItems = 0;
             store.totalWeight = 0.0;
         }
-        if (withdrawn > 0) {
+        if (!out.isEmpty()) {
             targetContainer.setDrawDirty(true);
             dirty = true;
+            revision++;
         }
-        return withdrawn;
+        return out;
+    }
+
+    /**
+     * Lightweight read-only view of a stored bucket across NORMAL or FRIDGE zones for direct craft matching.
+     * Avoids eager item deserialization and imposes zero item count caps.
+     */
+    public static final class VaultBucketView {
+        public final int zoneId;
+        public final String zoneName;
+        public final String bucketKey;
+        public final String fullType;
+        public final String displayName;
+        public final int mode;
+        public final long count;
+        public final float unitWeight;
+        public final StorageEntry.SnapshotBlob sampleBlob;
+
+        VaultBucketView(int zoneId, String zoneName, StorageEntry entry) {
+            this.zoneId = zoneId;
+            this.zoneName = zoneName;
+            this.bucketKey = entry.bucketKey;
+            this.fullType = entry.fullType;
+            this.displayName = entry.displayName;
+            this.mode = entry.mode;
+            this.count = entry.getCount();
+            this.unitWeight = entry.unitWeight;
+            if (entry.mode == StorageEntry.MODE_SNAPSHOT_LIST && !entry.getSnapshots().isEmpty()) {
+                this.sampleBlob = entry.getSnapshots().peekFirst();
+            } else {
+                this.sampleBlob = null;
+            }
+        }
+    }
+
+    /**
+     * Returns lightweight metadata snapshots of every non-empty bucket in both NORMAL and FRIDGE zones.
+     * Runs under vault lock with zero InventoryItem deserialization overhead.
+     */
+    public synchronized List<VaultBucketView> snapshotAllBuckets() {
+        List<VaultBucketView> out = new ArrayList<>(normalZone.entries.size() + fridgeZone.entries.size());
+        for (StorageEntry e : normalZone.entries.values()) {
+            if (!e.isEmpty()) {
+                out.add(new VaultBucketView(ZONE_NORMAL, "NORMAL", e));
+            }
+        }
+        for (StorageEntry e : fridgeZone.entries.values()) {
+            if (!e.isEmpty()) {
+                out.add(new VaultBucketView(ZONE_FRIDGE, "FRIDGE", e));
+            }
+        }
+        return out;
     }
 
     /**
@@ -337,6 +410,7 @@ public final class StorageVault {
         }
         if (deleted > 0) {
             dirty = true;
+            revision++;
         }
         return deleted;
     }
@@ -462,6 +536,7 @@ public final class StorageVault {
             readZoneEntries(in, fridgeZone, version, fallbackNow);
         }
         dirty = false;
+        revision++;
     }
 
     private static void writeZoneEntries(DataOutputStream out, ZoneStore store) throws IOException {

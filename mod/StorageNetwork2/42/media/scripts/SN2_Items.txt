@@ -49,4 +49,13 @@ module StorageNetwork2
         Weight = 1.0,
         Icon = SN2_Cable,
     }
+
+    item SmartWorkbench
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_bench_01_0,
+        Weight = 25.0,
+        Icon = SN2_Workbench,
+    }
 }

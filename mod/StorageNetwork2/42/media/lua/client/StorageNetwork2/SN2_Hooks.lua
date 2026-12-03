@@ -1,5 +1,6 @@
 require "StorageNetwork2/SN2_TerminalUI"
 require "StorageNetwork2/SN2_TransferAction"
+require "StorageNetwork2/SN2_CraftUI"
 require "Moveables/ISMoveableSpriteProps"
 
 local OPEN_MAX_DIST = 3.5
@@ -31,6 +32,13 @@ local DEVICE_META = {
         rotatable = true,
         solid = true,
     },
+    WORKBENCH = {
+        displayName = "SN2 Smart Workbench",
+        nameKey = "UI_SN2_DevName_WORKBENCH",
+        rotatable = true,
+        solid = true,
+        multiTile = true,
+    },
     CABLE = {
         displayName = "SN2 Smart Cable",
         nameKey = "UI_SN2_DevName_CABLE",
@@ -49,29 +57,40 @@ local function nextDirection(dir)
 end
 
 local function parseSpriteMeta(spriteName)
-    if not spriteName or spriteName == "" then return nil, nil end
+    if not spriteName or spriteName == "" then return nil, nil, nil end
     local idxStr = string.match(spriteName, "^sn2_devices_01_(%d+)$")
     if idxStr then
         local id = tonumber(idxStr)
-        if id >= 0 and id <= 3 then return "TERMINAL", DIR_ORDER[id + 1] end
-        if id == 4 then return "CRATE", "s" end
-        if id >= 8 and id <= 11 then return "FRIDGE", DIR_ORDER[(id - 8) + 1] end
-        if id >= 12 and id <= 15 then return "INCINERATOR", DIR_ORDER[(id - 12) + 1] end
-        if id >= 16 and id <= 31 then return "CABLE", "s" end
+        if id >= 0 and id <= 3 then return "TERMINAL", DIR_ORDER[id + 1], 0 end
+        if id == 4 then return "CRATE", "s", 0 end
+        if id >= 8 and id <= 11 then return "FRIDGE", DIR_ORDER[(id - 8) + 1], 0 end
+        if id >= 12 and id <= 15 then return "INCINERATOR", DIR_ORDER[(id - 12) + 1], 0 end
+        if id >= 16 and id <= 31 then return "CABLE", "s", 0 end
     end
-    if string.sub(spriteName, 1, 9) == "sn2_term_" then return "TERMINAL", nil end
-    if string.sub(spriteName, 1, 10) == "sn2_crate_" then return "CRATE", "s" end
-    if string.sub(spriteName, 1, 11) == "sn2_fridge_" then return "FRIDGE", nil end
-    if string.sub(spriteName, 1, 10) == "sn2_incin_" then return "INCINERATOR", nil end
-    if string.sub(spriteName, 1, 10) == "sn2_cable_" then return "CABLE", "s" end
-    return nil, nil
+    local benchStr = string.match(spriteName, "^sn2_bench_01_(%d+)$")
+    if benchStr then
+        local id = tonumber(benchStr)
+        if id >= 0 and id <= 31 then
+            local base = id % 8
+            local d = DIR_ORDER[math.floor(base / 2) + 1]
+            local h = base % 2
+            return "WORKBENCH", d, h
+        end
+    end
+    if string.sub(spriteName, 1, 9) == "sn2_term_" then return "TERMINAL", nil, 0 end
+    if string.sub(spriteName, 1, 10) == "sn2_crate_" then return "CRATE", "s", 0 end
+    if string.sub(spriteName, 1, 11) == "sn2_fridge_" then return "FRIDGE", nil, 0 end
+    if string.sub(spriteName, 1, 10) == "sn2_incin_" then return "INCINERATOR", nil, 0 end
+    if string.sub(spriteName, 1, 10) == "sn2_cable_" then return "CABLE", "s", 0 end
+    if string.sub(spriteName, 1, 10) == "sn2_bench_" then return "WORKBENCH", nil, 0 end
+    return nil, nil, nil
 end
 
 local function getSN2DeviceType(obj)
     if not obj then return nil end
     local spr = obj.getSprite and obj:getSprite()
     local sprName = spr and spr.getName and spr:getName()
-    local bySprite, _ = parseSpriteMeta(sprName)
+    local bySprite, _, _ = parseSpriteMeta(sprName)
     if bySprite and DEVICE_META[bySprite] then
         return bySprite
     end
@@ -87,11 +106,14 @@ local function getSN2DeviceType(obj)
     return nil
 end
 
-local function initSN2ObjectMetadata(obj, deviceType, dir)
+local function initSN2ObjectMetadata(obj, deviceType, dir, half)
     if not obj or not deviceType then return end
     local md = obj:getModData()
     md.sn2Type = deviceType
     md.sn2Dir = dir or md.sn2Dir or "s"
+    if deviceType == "WORKBENCH" then
+        md.sn2Half = (half ~= nil) and half or (md.sn2Half or 0)
+    end
     if instanceof(obj, "IsoThumpable") and DEVICE_META[deviceType].solid then
         obj:setIsThumpable(true)
         obj:setCanPassThrough(false)
@@ -109,6 +131,28 @@ local function initSN2ObjectMetadata(obj, deviceType, dir)
             end
         end
         trackedTerminals[obj] = true
+    end
+end
+
+local function findWorkbenchOnSquare(sq)
+    if not sq then return nil end
+    local objs = sq:getObjects()
+    if not objs then return nil end
+    for i = objs:size() - 1, 0, -1 do
+        local cand = objs:get(i)
+        if getSN2DeviceType(cand) == "WORKBENCH" then
+            return cand
+        end
+    end
+    return nil
+end
+
+local function getWorkbenchPairDelta(dir, half)
+    local sign = (half == 1) and -1 or 1
+    if dir == "e" or dir == "w" then
+        return 0, sign
+    else
+        return sign, 0
     end
 end
 
@@ -229,8 +273,39 @@ local function placeDeviceAtSquare(player, square, deviceType)
     end
 
     StorageNetwork2.ensureSpritesRegistered()
-    local spriteName = StorageNetwork2.getDeviceBaseSprite(deviceType, "s", 0)
     local cell = getCell()
+
+    if deviceType == "WORKBENCH" then
+        local sq2 = cell and cell:getGridSquare(square:getX() + 1, square:getY(), square:getZ())
+        if not sq2 or not sq2:getFloor() or findSolidDeviceOnSquare(square) or findSolidDeviceOnSquare(sq2) then
+            if player then player:Say(getText("UI_SN2_PlaceOccupied")) end
+            return
+        end
+        local targets = {
+            { sq = square, half = 0, spr = StorageNetwork2.getDeviceBaseSprite("WORKBENCH", "s", 0) },
+            { sq = sq2,    half = 1, spr = StorageNetwork2.getDeviceBaseSprite("WORKBENCH", "s", 1) },
+        }
+        for _, part in ipairs(targets) do
+            local partObj = IsoThumpable.new(cell, part.sq, part.spr, false, nil)
+            partObj:setName(meta.displayName)
+            partObj:setMaxHealth(400)
+            partObj:setHealth(400)
+            partObj:setThumpDmg(1)
+            partObj:setIsThumpable(true)
+            partObj:setHoppable(false)
+            initSN2ObjectMetadata(partObj, "WORKBENCH", "s", part.half)
+            part.sq:AddSpecialObject(partObj)
+            part.sq:RecalcProperties()
+            part.sq:RecalcAllWithNeighbours(true)
+            if isClient() and partObj.transmitCompleteItemToServer then
+                partObj:transmitCompleteItemToServer()
+            end
+        end
+        StorageNetwork2.refreshNetworkAtSquare(square)
+        return
+    end
+
+    local spriteName = StorageNetwork2.getDeviceBaseSprite(deviceType, "s", 0)
     local obj
 
     if meta.solid then
@@ -267,7 +342,63 @@ local function rotateDeviceObject(devObj)
     local t = getSN2DeviceType(devObj)
     if not t or not DEVICE_META[t].rotatable then return end
     local md = devObj:getModData()
-    md.sn2Dir = nextDirection(md.sn2Dir or "s")
+    local curDir = md.sn2Dir or "s"
+    local newDir = nextDirection(curDir)
+
+    if t == "WORKBENCH" then
+        if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
+            SN2WorkbenchJobManager.stopAll()
+        end
+        local sq = devObj:getSquare()
+        local cell = getCell()
+        if not sq or not cell then return end
+        local spr = devObj:getSprite()
+        local _, sprDir, sprHalf = parseSpriteMeta(spr and spr:getName())
+        local half = sprHalf or (md.sn2Half or 0)
+        local d = sprDir or curDir
+        local dx, dy = getWorkbenchPairDelta(d, half)
+        local otherSq = cell:getGridSquare(sq:getX() + dx, sq:getY() + dy, sq:getZ())
+        local otherObj = otherSq and findWorkbenchOnSquare(otherSq) or nil
+        local anchorSq = (half == 0) and sq or otherSq
+        local anchorObj = (half == 0) and devObj or otherObj
+        local secondObj = (half == 0) and otherObj or devObj
+        local secondOldSq = (half == 0) and otherSq or sq
+        if not anchorSq or not anchorObj or not secondObj then return end
+
+        local ndx, ndy = getWorkbenchPairDelta(newDir, 0)
+        local secondNewSq = cell:getGridSquare(anchorSq:getX() + ndx, anchorSq:getY() + ndy, anchorSq:getZ())
+        if not secondNewSq or not secondNewSq:getFloor() then return end
+        if secondNewSq ~= secondOldSq and findSolidDeviceOnSquare(secondNewSq) then
+            return
+        end
+
+        if secondOldSq and secondNewSq ~= secondOldSq then
+            StorageNetwork2.removeWorkbenchLightAtSquare(secondOldSq)
+            if isClient() and secondOldSq.transmitRemoveItemFromSquare then
+                secondOldSq:transmitRemoveItemFromSquare(secondObj)
+            end
+            secondOldSq:RemoveTileObject(secondObj)
+            secondOldSq:RecalcProperties()
+            secondOldSq:RecalcAllWithNeighbours(true)
+
+            secondNewSq:AddSpecialObject(secondObj)
+            secondNewSq:RecalcProperties()
+            secondNewSq:RecalcAllWithNeighbours(true)
+            if isClient() and secondObj.transmitCompleteItemToServer then
+                secondObj:transmitCompleteItemToServer()
+            end
+        end
+
+        initSN2ObjectMetadata(anchorObj, "WORKBENCH", newDir, 0)
+        initSN2ObjectMetadata(secondObj, "WORKBENCH", newDir, 1)
+        StorageNetwork2.refreshNetworkAtSquare(anchorSq)
+        if secondOldSq and secondOldSq ~= secondNewSq then
+            StorageNetwork2.refreshNetworkAtSquare(secondOldSq)
+        end
+        return
+    end
+
+    md.sn2Dir = newDir
     StorageNetwork2.refreshNetworkForObject(devObj)
 end
 
@@ -275,6 +406,44 @@ local function removeDeviceObject(player, devObj)
     if not devObj then return end
     local t = getSN2DeviceType(devObj)
     local md = devObj:getModData()
+
+    if t == "WORKBENCH" then
+        if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
+            SN2WorkbenchJobManager.stopAll()
+        end
+        local sq = devObj:getSquare()
+        local cell = getCell()
+        local spr = devObj:getSprite()
+        local _, sprDir, sprHalf = parseSpriteMeta(spr and spr:getName())
+        local half = sprHalf or (md and md.sn2Half) or 0
+        local dir = sprDir or (md and md.sn2Dir) or "s"
+        local dx, dy = getWorkbenchPairDelta(dir, half)
+        local pairSq = (sq and cell) and cell:getGridSquare(sq:getX() + dx, sq:getY() + dy, sq:getZ()) or nil
+        local pairObj = pairSq and findWorkbenchOnSquare(pairSq) or nil
+
+        local function removeSingle(targetSq, targetObj)
+            if not targetSq or not targetObj then return end
+            if StorageNetwork2 then
+                StorageNetwork2.removeWorkbenchLightAtSquare(targetSq)
+            end
+            if isClient() and targetSq.transmitRemoveItemFromSquare then
+                targetSq:transmitRemoveItemFromSquare(targetObj)
+            end
+            targetSq:RemoveTileObject(targetObj)
+            targetSq:RecalcProperties()
+            targetSq:RecalcAllWithNeighbours(true)
+        end
+
+        removeSingle(sq, devObj)
+        removeSingle(pairSq, pairObj)
+        if sq and StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(sq)
+        end
+        if pairSq and StorageNetwork2 then
+            StorageNetwork2.refreshNetworkAtSquare(pairSq)
+        end
+        return
+    end
 
     if t == "TERMINAL" and StorageNetwork2 then
         if not StorageNetwork2.isTerminalEmpty(devObj) then
@@ -284,6 +453,9 @@ local function removeDeviceObject(player, devObj)
             return
         end
         trackedTerminals[devObj] = nil
+        if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
+            SN2WorkbenchJobManager.stopJob(devObj, nil)
+        end
         if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
             SN2TransferFlicker.stopEasterEgg(devObj)
         end
@@ -321,6 +493,7 @@ local function spawnTestItemsToPlayer(player)
     inv:AddItem("StorageNetwork2.SmartCrate")
     inv:AddItem("StorageNetwork2.SmartFridge")
     inv:AddItem("StorageNetwork2.SmartIncinerator")
+    inv:AddItem("StorageNetwork2.SmartWorkbench")
     for _ = 1, 10 do
         inv:AddItem("StorageNetwork2.SmartCable")
     end
@@ -381,7 +554,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if hasOtherSolid then
                 return false
             end
-            if placingType == "TERMINAL" or placingType == "FRIDGE" or placingType == "INCINERATOR" then
+            if placingType == "TERMINAL" or placingType == "FRIDGE" or placingType == "INCINERATOR" or placingType == "WORKBENCH" then
                 if crateCount > 0 then
                     return false
                 end
@@ -415,6 +588,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return nil
             end
             trackedTerminals[_object] = nil
+            if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
+                SN2WorkbenchJobManager.stopJob(_object, nil)
+            end
             if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
                 SN2TransferFlicker.stopEasterEgg(_object)
             end
@@ -425,10 +601,15 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if md and md.sn2NetworkId then
                 StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
             end
+        elseif devType == "WORKBENCH" and SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
+            SN2WorkbenchJobManager.stopAll()
         end
 
         local item = origPickUpInternal(self, _character, _square, _object, _sprInstance, _spriteName, _createItem, _rotating)
         if devType and _square and StorageNetwork2 then
+            if devType == "WORKBENCH" then
+                StorageNetwork2.removeWorkbenchLightAtSquare(_square)
+            end
             StorageNetwork2.refreshNetworkAtSquare(_square)
         end
         return item
@@ -437,7 +618,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
     local origPlaceInternal = ISMoveableSpriteProps.placeMoveableInternal
     function ISMoveableSpriteProps:placeMoveableInternal(_character, _square, _item, _spriteName)
         origPlaceInternal(self, _character, _square, _item, _spriteName)
-        local devType, devDir = parseSpriteMeta(_spriteName)
+        local devType, devDir, devHalf = parseSpriteMeta(_spriteName)
         if devType and _square then
             local objs = _square:getObjects()
             if objs then
@@ -445,7 +626,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                     local cand = objs:get(i)
                     local cType = getSN2DeviceType(cand)
                     if cType == devType then
-                        initSN2ObjectMetadata(cand, devType, devDir or "s")
+                        initSN2ObjectMetadata(cand, devType, devDir or "s", devHalf)
                         break
                     end
                 end
@@ -466,9 +647,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                     local cand = objs:get(i)
                     local spr = cand:getSprite()
                     local sprName = spr and spr:getName()
-                    local devType, devDir = parseSpriteMeta(sprName)
+                    local devType, devDir, devHalf = parseSpriteMeta(sprName)
                     if devType and devDir then
-                        initSN2ObjectMetadata(cand, devType, devDir)
+                        initSN2ObjectMetadata(cand, devType, devDir, devHalf)
                     end
                 end
             end
@@ -510,6 +691,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return 0
             end
             trackedTerminals[_object] = nil
+            if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
+                SN2WorkbenchJobManager.stopJob(_object, nil)
+            end
             if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
                 SN2TransferFlicker.stopEasterEgg(_object)
             end
@@ -520,10 +704,15 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if md and md.sn2NetworkId then
                 StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
             end
+        elseif devType == "WORKBENCH" and SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
+            SN2WorkbenchJobManager.stopAll()
         end
 
         local added = origScrapObjectInternal(self, _character, _scrapDef, _square, _object, _scrapResult, _chance, _perkName)
         if devType and _square and StorageNetwork2 then
+            if devType == "WORKBENCH" then
+                StorageNetwork2.removeWorkbenchLightAtSquare(_square)
+            end
             StorageNetwork2.refreshNetworkAtSquare(_square)
         end
         return added
@@ -566,7 +755,7 @@ function SN2BuildCallbacks.onCreate(params)
 
     local spr = obj.getSprite and obj:getSprite()
     local sprName = spr and spr.getName and spr:getName()
-    local devType, devDir = parseSpriteMeta(sprName)
+    local devType, devDir, devHalf = parseSpriteMeta(sprName)
     if not devDir and params.facing then
         local f = string.lower(tostring(params.facing))
         if f == "s" or f == "e" or f == "n" or f == "w" then
@@ -578,7 +767,7 @@ function SN2BuildCallbacks.onCreate(params)
 
     if devType and DEVICE_META[devType] then
         obj:setName(DEVICE_META[devType].displayName)
-        initSN2ObjectMetadata(obj, devType, devDir or "s")
+        initSN2ObjectMetadata(obj, devType, devDir or "s", devHalf)
         local sq = obj:getSquare()
         if sq and StorageNetwork2 then
             StorageNetwork2.refreshNetworkAtSquare(sq)
@@ -608,8 +797,8 @@ local function onSN2LoadGridsquare(square)
         if t then
             foundAny = true
             local spr = obj:getSprite()
-            local _, d = parseSpriteMeta(spr and spr:getName())
-            initSN2ObjectMetadata(obj, t, d)
+            local _, d, h = parseSpriteMeta(spr and spr:getName())
+            initSN2ObjectMetadata(obj, t, d, h)
             if t == "TERMINAL" then
                 StorageNetwork2.migrateLegacyTerminalIfNeeded(obj)
                 trackedTerminals[obj] = true
@@ -628,7 +817,8 @@ local function onSN2EveryOneMinute()
         local sq = termObj and termObj.getSquare and termObj:getSquare()
         if not sq then
             table.insert(stale, termObj)
-        elseif not SN2TransferFlicker.isActive(termObj) then
+        elseif not SN2TransferFlicker.isActive(termObj)
+                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(termObj)) then
             StorageNetwork2.refreshNetworkAtSquare(sq)
         end
     end
@@ -639,6 +829,9 @@ end
 
 local function onSN2GameStart()
     trackedTerminals = {}
+    if SN2WorkbenchJobManager and SN2WorkbenchJobManager.resetAll then
+        SN2WorkbenchJobManager.resetAll()
+    end
     if SN2TransferFlicker and SN2TransferFlicker.resetAll then
         SN2TransferFlicker.resetAll()
     end
@@ -667,7 +860,8 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
     -- 1) Top-level Terminal Interaction (Open / Power / Conflict)
     if solidObj and solidType == "TERMINAL" and StorageNetwork2 then
         local st = StorageNetwork2.inspectTerminalState(solidObj)
-        if not SN2TransferFlicker.isActive(solidObj) then
+        if not SN2TransferFlicker.isActive(solidObj)
+                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(solidObj)) then
             StorageNetwork2.refreshNetworkForObject(solidObj)
         end
 
@@ -724,6 +918,7 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             subMenu:addOption(getText("UI_SN2_CtxPlaceCrate"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "CRATE") end)
             subMenu:addOption(getText("UI_SN2_CtxPlaceFridge"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "FRIDGE") end)
             subMenu:addOption(getText("UI_SN2_CtxPlaceIncinerator"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "INCINERATOR") end)
+            subMenu:addOption(getText("UI_SN2_CtxPlaceWorkbench"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "WORKBENCH") end)
             subMenu:addOption(getText("UI_SN2_CtxPlaceCable"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "CABLE") end)
         end
 

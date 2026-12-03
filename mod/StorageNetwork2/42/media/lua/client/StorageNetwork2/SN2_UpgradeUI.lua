@@ -97,7 +97,7 @@ function SN2UpgradeWindow:createChildren()
     self.topoHeaderY = y
     y = y + fontH + 6
 
-    local listH = (fontH + 6) * 5 + 14
+    local listH = (fontH + 6) * 6 + 14
     self.topoList = SN2TopoListPanel:new(pad, y, self.width - pad * 2, listH, self)
     self.topoList:initialise()
     self:addChild(self.topoList)
@@ -133,6 +133,10 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
     local crates = math.floor(st.crateCount or 0)
     local fridges = math.floor(st.fridgeCount or 0)
     local incins = math.floor(st.incineratorCount or 0)
+    local benches = math.floor(st.workbenchCount or 0)
+    local effBenches = math.min(4, math.max(0, benches))
+    local assistPct = 100 + effBenches * 50
+    local delegatePct = effBenches * 50
     local cables = math.floor(st.cableCount or 0)
 
     self.topoLines = {
@@ -140,6 +144,7 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
         { text = uText("UI_SN2_NetRowCrate", crates, string.format("%.1f", st.normalMaxWeight or 0)), r = 0.85, g = 0.95, b = 0.82 },
         { text = uText("UI_SN2_NetRowFridge", fridges, string.format("%.1f", st.fridgeMaxWeight or 0)), r = 0.65, g = 0.90, b = 1.0 },
         { text = uText("UI_SN2_NetRowIncin", incins), r = 0.98, g = 0.78, b = 0.68 },
+        { text = uText("UI_SN2_NetRowWorkbench", benches, tostring(assistPct) .. "%", tostring(delegatePct) .. "%"), r = 0.48, g = 0.96, b = 0.66 },
         { text = uText("UI_SN2_NetRowCable", cables), r = 0.82, g = 0.84, b = 0.90 },
     }
 

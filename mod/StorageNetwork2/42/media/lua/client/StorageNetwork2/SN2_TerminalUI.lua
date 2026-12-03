@@ -6,6 +6,7 @@ require "ISUI/ISPanel"
 require "ISUI/ISModalDialog"
 require "StorageNetwork2/SN2_UpgradeUI"
 require "StorageNetwork2/SN2_TransferAction"
+require "StorageNetwork2/SN2_CraftUI"
 
 SN2TerminalWindow = ISCollapsableWindow:derive("SN2TerminalWindow")
 SN2TerminalWindow.instance = nil
@@ -444,8 +445,98 @@ function SN2ItemListPanel:onMouseWheel(del)
     return true
 end
 
+local DIVIDER_W = 14
+local MIN_STORAGE_W = 460
+local MIN_CRAFT_W = 480
+
+local SN2SplitHandle = ISPanel:derive("SN2SplitHandle")
+
+function SN2SplitHandle:new(x, y, width, height, owner)
+    local o = ISPanel:new(x, y, width, height)
+    setmetatable(o, self)
+    self.__index = self
+    o.owner = owner
+    o.dragging = false
+    o.hovering = false
+    o.dragOffsetX = math.floor(width / 2)
+    o:noBackground()
+    return o
+end
+
+function SN2SplitHandle:onMouseDown(x, y)
+    self.dragging = true
+    if self.owner then
+        self.dragOffsetX = self.owner:getMouseX() - self:getX()
+    end
+    self:setCapture(true)
+    return true
+end
+
+function SN2SplitHandle:onMouseMove(dx, dy)
+    self.hovering = self:isMouseOver()
+    if self.dragging and self.owner then
+        self.owner:setSplitPosition(self.owner:getMouseX() - self.dragOffsetX)
+    end
+end
+
+function SN2SplitHandle:onMouseMoveOutside(dx, dy)
+    self.hovering = false
+    if self.dragging and self.owner then
+        self.owner:setSplitPosition(self.owner:getMouseX() - self.dragOffsetX)
+    end
+end
+
+function SN2SplitHandle:onMouseUp(x, y)
+    if self.dragging then
+        self.dragging = false
+        self:setCapture(false)
+        if self.owner then
+            self.owner:saveWindowLayout()
+        end
+    end
+    return true
+end
+
+function SN2SplitHandle:onMouseUpOutside(x, y)
+    return self:onMouseUp(x, y)
+end
+
+function SN2SplitHandle:render()
+    local w = self:getWidth()
+    local h = self:getHeight()
+    local active = self.dragging or self:isMouseOver()
+    local midX = math.floor(w / 2)
+
+    self:drawRect(0, 0, w, h, 0.30, 0.06, 0.06, 0.07)
+    self:drawRect(midX, 0, 1, h, active and 0.95 or 0.75, active and 0.72 or 0.36, active and 0.72 or 0.36, active and 0.76 or 0.40)
+
+    -- Center grip pill with < | > indicator
+    local gripH = 48
+    local gripY = math.floor((h - gripH) / 2)
+    if active then
+        self:drawRect(1, gripY, w - 2, gripH, 0.92, 0.24, 0.24, 0.28)
+        self:drawRectBorder(1, gripY, w - 2, gripH, 0.95, 0.76, 0.76, 0.80)
+    else
+        self:drawRect(1, gripY, w - 2, gripH, 0.88, 0.14, 0.14, 0.16)
+        self:drawRectBorder(1, gripY, w - 2, gripH, 0.80, 0.40, 0.40, 0.44)
+    end
+
+    local cy = math.floor(h / 2)
+    local ar, ag, ab = active and 0.95 or 0.72, active and 0.95 or 0.72, active and 0.98 or 0.76
+    -- Left chevron (<)
+    self:drawRect(3, cy, 2, 2, 1.0, ar, ag, ab)
+    self:drawRect(4, cy - 2, 2, 2, 1.0, ar, ag, ab)
+    self:drawRect(4, cy + 2, 2, 2, 1.0, ar, ag, ab)
+    -- Center bar (|)
+    self:drawRect(midX, gripY + 8, 1, gripH - 16, 0.9, ar, ag, ab)
+    -- Right chevron (>)
+    self:drawRect(w - 5, cy, 2, 2, 1.0, ar, ag, ab)
+    self:drawRect(w - 6, cy - 2, 2, 2, 1.0, ar, ag, ab)
+    self:drawRect(w - 6, cy + 2, 2, 2, 1.0, ar, ag, ab)
+end
+
 -- Main Terminal Window
-function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
+function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj, craftExpanded, storagePaneW, craftPaneW)
     local o = ISCollapsableWindow:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
@@ -453,9 +544,12 @@ function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj)
     o.playerNum = playerNum or 0
     o.terminalObj = terminalObj
     o.activeZone = "NORMAL" -- "NORMAL" or "FRIDGE"
+    o.craftExpanded = (craftExpanded ~= false)
+    o.storagePaneW = math.max(MIN_STORAGE_W, storagePaneW or width)
+    o.craftPaneW = math.max(MIN_CRAFT_W, craftPaneW or 640)
     o.resizable = true
-    o.minimumWidth = 740
-    o.minimumHeight = 400
+    o.minimumWidth = o.craftExpanded and (MIN_STORAGE_W + DIVIDER_W + MIN_CRAFT_W) or MIN_STORAGE_W
+    o.minimumHeight = 560
     o.searchText = ""
     o.lastSearchText = ""
     o.categoryFilter = "ALL"
@@ -534,11 +628,25 @@ function SN2TerminalWindow:updateSelectionStatus()
 end
 
 function SN2TerminalWindow:saveWindowLayout()
+    local expanded = (self.craftExpanded == true)
+    local curW = self:getWidth()
+    local sW = math.max(MIN_STORAGE_W, self.storagePaneW or curW)
+    local cW = self.craftPaneW or 640
+    if expanded then
+        cW = math.max(MIN_CRAFT_W, curW - sW - DIVIDER_W)
+        self.craftPaneW = cW
+    else
+        sW = math.max(MIN_STORAGE_W, curW)
+        self.storagePaneW = sW
+    end
     SN2TerminalWindow.savedLayout = {
+        v = 4,
         x = self:getX(),
         y = self:getY(),
-        w = self:getWidth(),
         h = self:getHeight(),
+        craftExpanded = expanded,
+        storagePaneW = sW,
+        craftPaneW = cW,
         colCatW = self.listPanel and self.listPanel.colCatW or 165,
         colWeightW = self.listPanel and self.listPanel.colWeightW or 84,
         colCountW = self.listPanel and self.listPanel.colCountW or 92,
@@ -618,6 +726,13 @@ function SN2TerminalWindow:createChildren()
     self:addChild(self.tabFridgeBtn)
     self:updateTabVisuals()
 
+    self.openCraftBtn = ISButton:new(330, 26, 130, ctrlH, sn2Text("UI_SN2_OpenCraftBtn"), self, function(t)
+        t:toggleCraftPanel()
+    end)
+    self.openCraftBtn:initialise()
+    self:addChild(self.openCraftBtn)
+    self:updateOpenCraftButtonVisual()
+
     -- Search & filter bar
     self.searchBox = ISTextEntryBox:new("", 12, 60, 220, ctrlH)
     self.searchBox:initialise()
@@ -689,8 +804,93 @@ function SN2TerminalWindow:createChildren()
     self.deleteBtn:setVisible(false)
     self:addChild(self.deleteBtn)
 
+    if SN2CraftPanel then
+        self.splitHandle = SN2SplitHandle:new(500, 32, DIVIDER_W, 500, self)
+        self.splitHandle:initialise()
+        self.splitHandle:instantiate()
+        self.splitHandle:setVisible(self.craftExpanded == true)
+        self:addChild(self.splitHandle)
+
+        self.craftPanel = SN2CraftPanel:new(514, 32, 500, 500, self.playerNum, self.terminalObj)
+        self.craftPanel:initialise()
+        self.craftPanel:instantiate()
+        self.craftPanel:setVisible(self.craftExpanded == true)
+        self:addChild(self.craftPanel)
+        SN2CraftPanel.instance = self.craftPanel
+    end
+
     self:layoutChildren(false)
     self:refreshData()
+end
+
+function SN2TerminalWindow:updateOpenCraftButtonVisual()
+    if not self.openCraftBtn then return end
+    local isOpen = (self.craftExpanded == true)
+    local label = isOpen and sn2Text("UI_SN2_CloseCraftBtn") or sn2Text("UI_SN2_OpenCraftBtn")
+    self.openCraftBtn:setTitle(label)
+    if isOpen then
+        self.openCraftBtn.backgroundColor = { r = 0.22, g = 0.22, b = 0.25, a = 0.96 }
+        self.openCraftBtn.borderColor = { r = 0.72, g = 0.72, b = 0.76, a = 1.0 }
+    else
+        self.openCraftBtn.backgroundColor = { r = 0.15, g = 0.15, b = 0.17, a = 0.92 }
+        self.openCraftBtn.borderColor = { r = 0.46, g = 0.46, b = 0.50, a = 0.95 }
+    end
+end
+
+function SN2TerminalWindow:setSplitPosition(splitX)
+    if not self.craftExpanded then return end
+    local minLeft = MIN_STORAGE_W
+    local maxLeft = math.max(minLeft, self.width - DIVIDER_W - MIN_CRAFT_W)
+    local clamped = math.max(minLeft, math.min(maxLeft, math.floor(splitX)))
+    if clamped ~= self.storagePaneW then
+        self.storagePaneW = clamped
+        self.craftPaneW = math.max(MIN_CRAFT_W, self.width - clamped - DIVIDER_W)
+        self:layoutChildren(false)
+    end
+end
+
+function SN2TerminalWindow:toggleCraftPanel()
+    if SN2CraftInputPicker and SN2CraftInputPicker.closeInstance then
+        SN2CraftInputPicker.closeInstance()
+    end
+    local screenW = getCore():getScreenWidth()
+    if self.craftExpanded then
+        -- Preserve exact left storage pane width; remember right craft pane width
+        local curW = self:getWidth()
+        local sW = math.max(MIN_STORAGE_W, math.min(curW - DIVIDER_W - MIN_CRAFT_W, self.storagePaneW or curW))
+        self.storagePaneW = sW
+        self.craftPaneW = math.max(MIN_CRAFT_W, curW - sW - DIVIDER_W)
+        self.craftExpanded = false
+        self.minimumWidth = MIN_STORAGE_W
+        self:setWidth(sW)
+    else
+        -- Keep left storage pane at its current pixel width and expand crafting pane to the right (default 2:3 ratio)
+        local sW = math.max(MIN_STORAGE_W, self:getWidth())
+        local defaultCraftByRatio = math.max(MIN_CRAFT_W, math.floor((sW * 3) / 2 + 0.5))
+        local targetCraftW = math.max(MIN_CRAFT_W, self.craftPaneW or defaultCraftByRatio)
+        local maxTotalW = screenW - 20
+        if sW + DIVIDER_W + targetCraftW > maxTotalW then
+            targetCraftW = math.max(MIN_CRAFT_W, maxTotalW - sW - DIVIDER_W)
+            if sW + DIVIDER_W + targetCraftW > maxTotalW then
+                sW = math.max(MIN_STORAGE_W, maxTotalW - DIVIDER_W - targetCraftW)
+            end
+        end
+        local totalW = sW + DIVIDER_W + targetCraftW
+        self.storagePaneW = sW
+        self.craftPaneW = targetCraftW
+        self.craftExpanded = true
+        self.minimumWidth = MIN_STORAGE_W + DIVIDER_W + MIN_CRAFT_W
+        if self:getX() + totalW > screenW - 10 then
+            self:setX(math.max(10, screenW - 10 - totalW))
+        end
+        self:setWidth(totalW)
+    end
+    self:updateOpenCraftButtonVisual()
+    self:layoutChildren(true)
+    if self.craftExpanded and self.craftPanel then
+        self.craftPanel:refreshRecipes(true)
+    end
+    self:saveWindowLayout()
 end
 
 function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
@@ -704,9 +904,20 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local rh = self.resizable and self:resizeWidgetHeight() or 0
     local tabY = self:titleBarHeight() + 8
 
+    local storageW
+    if self.craftExpanded and self.craftPanel then
+        local maxStorageW = math.max(MIN_STORAGE_W, self.width - DIVIDER_W - MIN_CRAFT_W)
+        storageW = math.max(MIN_STORAGE_W, math.min(maxStorageW, self.storagePaneW or math.floor(self.width * 0.45)))
+        self.storagePaneW = storageW
+        self.craftPaneW = math.max(MIN_CRAFT_W, self.width - storageW - DIVIDER_W)
+    else
+        storageW = math.max(MIN_STORAGE_W, self.width)
+        self.storagePaneW = storageW
+    end
+
     -- Zone Tab Row
-    local tabNormalW = math.max(130, measureW(sn2Text("UI_SN2_TabNormal")) + 36)
-    local tabFridgeW = math.max(130, measureW(sn2Text("UI_SN2_TabFridge")) + 36)
+    local tabNormalW = math.max(120, measureW(sn2Text("UI_SN2_TabNormal")) + 32)
+    local tabFridgeW = math.max(120, measureW(sn2Text("UI_SN2_TabFridge")) + 32)
     self.tabNormalBtn:setX(pad)
     self.tabNormalBtn:setY(tabY)
     self.tabNormalBtn:setWidth(tabNormalW)
@@ -717,20 +928,30 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.tabFridgeBtn:setWidth(tabFridgeW)
     self.tabFridgeBtn:setHeight(ctrlH)
 
+    if self.openCraftBtn then
+        local wOpen = measureW(sn2Text("UI_SN2_OpenCraftBtn"))
+        local wClose = measureW(sn2Text("UI_SN2_CloseCraftBtn"))
+        local craftW = math.max(115, math.max(wOpen, wClose) + 26)
+        self.openCraftBtn:setX(storageW - pad - craftW)
+        self.openCraftBtn:setY(tabY)
+        self.openCraftBtn:setWidth(craftW)
+        self.openCraftBtn:setHeight(ctrlH)
+    end
+
     local topY = tabY + ctrlH + 8
 
     -- Search & Filter Row
     local orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18)
     local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
-    local sortW = math.max(100, measureW(sortSample) + 20)
-    local catW = math.min(210, math.max(135, math.floor(self.width * 0.21)))
+    local sortW = math.max(96, measureW(sortSample) + 20)
+    local catW = math.min(200, math.max(125, math.floor(storageW * 0.21)))
     local clearW = math.max(54, measureW(sn2Text("UI_SN2_Clear")) + 18)
 
-    local orderX = self.width - pad - orderW
+    local orderX = storageW - pad - orderW
     local sortX = orderX - gap - sortW
     local catX = sortX - gap - catW
     local clearX = catX - gap - clearW
-    local searchW = math.max(110, clearX - gap - pad)
+    local searchW = math.max(90, clearX - gap - pad)
 
     self.searchBox:setX(pad)
     self.searchBox:setY(topY)
@@ -784,7 +1005,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.pageLabelY = actionRow1Y + math.floor((ctrlH - fontH) / 2)
 
     local upgW = math.max(84, measureW(sn2Text("UI_SN2_NetworkStatusBtn")) + 20)
-    local upgX = self.width - pad - upgW
+    local upgX = storageW - pad - upgW
     self.upgradeBtn:setX(upgX)
     self.upgradeBtn:setY(actionRow1Y)
     self.upgradeBtn:setWidth(upgW)
@@ -803,7 +1024,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local wx = pad
     for i = 1, #self.withdrawButtons do
         local entry = self.withdrawButtons[i]
-        local bw = math.max(60, measureW(entry.label) + 20)
+        local bw = math.max(56, measureW(entry.label) + 18)
         entry.btn:setX(wx)
         entry.btn:setY(actionRow2Y)
         entry.btn:setWidth(bw)
@@ -813,7 +1034,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
 
     if self.deleteBtn then
         local delW = math.max(82, measureW(sn2Text("UI_SN2_DeleteSelected")) + 22)
-        self.deleteBtn:setX(self.width - pad - delW)
+        self.deleteBtn:setX(storageW - pad - delW)
         self.deleteBtn:setY(actionRow2Y)
         self.deleteBtn:setWidth(delW)
         self.deleteBtn:setHeight(ctrlH)
@@ -823,9 +1044,40 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local listH = math.max(rowH * 4, actionRow1Y - listY - 10)
     self.listPanel:setX(pad)
     self.listPanel:setY(listY)
-    self.listPanel:setWidth(self.width - pad * 2)
+    self.listPanel:setWidth(storageW - pad * 2)
     self.listPanel:setHeight(listH)
     self.listPanel:invalidateFittedText()
+
+    -- Draggable center splitter + Embedded Crafting Panel on right side when expanded
+    if self.splitHandle then
+        if self.craftExpanded and self.craftPanel then
+            local cy = self:titleBarHeight() + 2
+            local ch = math.max(220, self.height - cy - rh - 2)
+            self.splitHandle:setX(storageW)
+            self.splitHandle:setY(cy)
+            self.splitHandle:setWidth(DIVIDER_W)
+            self.splitHandle:setHeight(ch)
+            self.splitHandle:setVisible(true)
+        else
+            self.splitHandle:setVisible(false)
+        end
+    end
+
+    if self.craftPanel then
+        if self.craftExpanded then
+            local cy = self:titleBarHeight() + 2
+            local ch = math.max(220, self.height - cy - rh - 2)
+            local cw = math.max(MIN_CRAFT_W, self.width - storageW - DIVIDER_W - 2)
+            self.craftPanel:setX(storageW + DIVIDER_W)
+            self.craftPanel:setY(cy)
+            self.craftPanel:setWidth(cw)
+            self.craftPanel:setHeight(ch)
+            self.craftPanel:setVisible(true)
+            self.craftPanel:layoutChildren()
+        else
+            self.craftPanel:setVisible(false)
+        end
+    end
 
     local newPageSize = math.max(3, math.floor((listH - rowH - 4) / rowH))
     if newPageSize ~= self.pageSize then
@@ -838,6 +1090,13 @@ end
 
 function SN2TerminalWindow:onResize()
     ISCollapsableWindow.onResize(self)
+    if self.craftExpanded then
+        local maxLeft = math.max(MIN_STORAGE_W, self.width - DIVIDER_W - MIN_CRAFT_W)
+        self.storagePaneW = math.max(MIN_STORAGE_W, math.min(maxLeft, self.storagePaneW or MIN_STORAGE_W))
+        self.craftPaneW = math.max(MIN_CRAFT_W, self.width - self.storagePaneW - DIVIDER_W)
+    else
+        self.storagePaneW = math.max(MIN_STORAGE_W, self.width)
+    end
     self:layoutChildren(true)
     self:saveWindowLayout()
 end
@@ -898,10 +1157,11 @@ end
 function SN2TerminalWindow:render()
     ISCollapsableWindow.render(self)
     local fontH = getFontH(UIFont.Small)
+    local storageW = self.storagePaneW or self.width
     if self.cachedPageLine and self.cachedPageLine ~= "" and (self.pageLabelMaxW or 0) > 40 then
         self:drawText(fitTextToWidth(self.cachedPageLine, self.pageLabelMaxW, UIFont.Small), self.pageLabelX, self.pageLabelY, 0.72, 0.80, 0.88, 1.0, UIFont.Small)
     end
-    local maxFooterW = self.width - 24
+    local maxFooterW = storageW - 24
     local sr, sg, sb = 0.65, 0.85, 1.0
     if self.networkConflict then
         sr, sg, sb = 1.0, 0.25, 0.25
@@ -1025,6 +1285,9 @@ function SN2TerminalWindow:refreshData()
 
     if SN2UpgradeWindow.instance and SN2UpgradeWindow.instance:getIsVisible() then
         SN2UpgradeWindow.instance:refreshStatus(self.terminalObj)
+    end
+    if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+        SN2CraftWindow.markInstanceDirty()
     end
 end
 
@@ -1167,6 +1430,12 @@ function SN2TerminalWindow:close()
     if SN2UpgradeWindow.instance then
         SN2UpgradeWindow.instance:close()
     end
+    if SN2CraftInputPicker and SN2CraftInputPicker.closeInstance then
+        SN2CraftInputPicker.closeInstance()
+    end
+    if SN2CraftPanel then
+        SN2CraftPanel.instance = nil
+    end
     if StorageNetwork2 then
         StorageNetwork2.saveIfDirty()
     end
@@ -1178,8 +1447,14 @@ end
 function SN2TerminalWindow.openForObject(playerNum, terminalObj)
     if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
         SN2TerminalWindow.instance.terminalObj = terminalObj
+        if SN2TerminalWindow.instance.craftPanel then
+            SN2TerminalWindow.instance.craftPanel.terminalObj = terminalObj
+        end
         SN2TerminalWindow.instance:refreshData()
         SN2TerminalWindow.instance:bringToTop()
+        if SN2CraftPanel and SN2CraftPanel.markInstanceDirty then
+            SN2CraftPanel.markInstanceDirty()
+        end
         return
     end
     local core = getCore()
@@ -1187,19 +1462,47 @@ function SN2TerminalWindow.openForObject(playerNum, terminalObj)
     local screenH = core:getScreenHeight()
 
     local saved = SN2TerminalWindow.savedLayout
-    local w = (saved and saved.w) or math.min(920, math.max(760, screenW - 80))
-    local h = (saved and saved.h) or math.min(640, math.max(480, screenH - 110))
-    local x = (saved and saved.x) or math.floor((screenW - w) / 2)
-    local y = (saved and saved.y) or math.max(20, math.floor((screenH - h) / 2))
+    local useSaved = (saved and saved.v == 4)
+    local craftExpanded = (not useSaved) or (saved.craftExpanded ~= false)
+
+    -- Default expanded size scales proportionally with display resolution (2560x1440 on 4K)
+    -- with a 2:3 left/right width split around the center divider.
+    local minTotalW = MIN_STORAGE_W + DIVIDER_W + MIN_CRAFT_W
+    local defaultTotalW = math.min(screenW - 20, math.max(minTotalW, math.floor(screenW * 2 / 3 + 0.5)))
+    local defaultH = math.min(screenH - 40, math.max(660, math.floor(screenH * 2 / 3 + 0.5)))
+    local defaultAvailW = math.max(MIN_STORAGE_W + MIN_CRAFT_W, defaultTotalW - DIVIDER_W)
+    local defaultStorageW = math.max(MIN_STORAGE_W, math.floor(defaultAvailW * 2 / 5 + 0.5))
+    local defaultCraftW = math.max(MIN_CRAFT_W, defaultAvailW - defaultStorageW)
+    if defaultStorageW + defaultCraftW > defaultAvailW then
+        defaultStorageW = math.max(MIN_STORAGE_W, defaultAvailW - defaultCraftW)
+    end
+
+    local storagePaneW = math.max(MIN_STORAGE_W, (useSaved and saved.storagePaneW) or defaultStorageW)
+    local craftPaneW = math.max(MIN_CRAFT_W, (useSaved and saved.craftPaneW) or defaultCraftW)
+
+    if craftExpanded and storagePaneW + DIVIDER_W + craftPaneW > screenW - 20 then
+        craftPaneW = math.max(MIN_CRAFT_W, screenW - 20 - storagePaneW - DIVIDER_W)
+        if storagePaneW + DIVIDER_W + craftPaneW > screenW - 20 then
+            storagePaneW = math.max(MIN_STORAGE_W, screenW - 20 - DIVIDER_W - craftPaneW)
+        end
+    end
+
+    local w = craftExpanded and (storagePaneW + DIVIDER_W + craftPaneW) or storagePaneW
+    local h = (useSaved and saved.h) or defaultH
+    local x = (useSaved and saved.x) or math.floor((screenW - w) / 2)
+    local y = (useSaved and saved.y) or math.max(20, math.floor((screenH - h) / 2))
 
     w = math.min(w, screenW - 20)
     h = math.min(h, screenH - 20)
     x = math.max(0, math.min(x, screenW - w))
     y = math.max(0, math.min(y, screenH - h))
 
-    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalObj)
+    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalObj, craftExpanded, storagePaneW, craftPaneW)
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)
     SN2TerminalWindow.instance = win
+    if win.craftExpanded and win.craftPanel then
+        win.craftPanel:refreshRecipes(false)
+    end
 end
