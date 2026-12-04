@@ -227,21 +227,26 @@ function SN2CraftUtils.calcPrepTicks(withdrawCount)
     if not withdrawCount or withdrawCount <= 0 then
         return 1
     end
-    if SN2_CalcTransferTime then
-        return math.max(10, SN2_CalcTransferTime(withdrawCount))
+    local scale = (SN2_GetTransferTimeScale and SN2_GetTransferTimeScale()) or 1.0
+    if scale <= 0 then
+        return 1
     end
-    return math.max(15, math.min(90, withdrawCount * 2))
+    local baseTicks = math.max(15, math.min(90, withdrawCount * 2))
+    return math.max(1, math.floor(baseTicks * scale + 0.5))
 end
 
 function SN2CraftUtils.calcWorkbenchEfficiency(workbenchCount, mode)
-    local effBenches = math.min(4, math.max(0, math.floor(workbenchCount or 0)))
+    local maxBenches = (SN2_GetMaxWorkbenches and SN2_GetMaxWorkbenches()) or 1
+    local perBenchPct = (SN2_GetWorkbenchEffPercent and SN2_GetWorkbenchEffPercent()) or 50
+    local perBench = perBenchPct / 100.0
+    local effBenches = math.min(maxBenches, math.max(0, math.floor(workbenchCount or 0)))
     if effBenches <= 0 then
         return 1.0
     end
     if mode == "DELEGATED" then
-        return effBenches * 0.5
+        return math.max(0.1, effBenches * perBench)
     end
-    return 1.0 + effBenches * 0.5
+    return 1.0 + effBenches * perBench
 end
 
 function SN2CraftUtils.calcWorkbenchMaxTime(player, craftRecipe, terminalObj, mode)
@@ -705,7 +710,7 @@ function SN2WorkbenchJobManager.startJob(player, playerNum, terminalObj, recipeN
     local job = {
         active = true,
         isBackgroundJob = true,
-        grantXp = false,
+        grantXp = (SN2_IsDelegatedGrantXp and SN2_IsDelegatedGrantXp()) or false,
         player = player,
         playerNum = playerNum or 0,
         terminalObj = terminalObj,
@@ -988,7 +993,10 @@ function SN2CraftWindow.isSessionInRangeAndPowered(session)
     local sq = session.terminalObj:getSquare()
     local pSq = session.player:getSquare()
     if not sq or not pSq then return false end
-    if math.abs(sq:getX() - pSq:getX()) > 4 or math.abs(sq:getY() - pSq:getY()) > 4 or math.abs(sq:getZ() - pSq:getZ()) > 0 then
+    local maxDist = (SN2_GetInteractRange and (SN2_GetInteractRange() + 0.5)) or 4.5
+    local dx = sq:getX() + 0.5 - pSq:getX()
+    local dy = sq:getY() + 0.5 - pSq:getY()
+    if math.abs(sq:getZ() - pSq:getZ()) > 0 or (dx * dx + dy * dy) > (maxDist * maxDist) then
         return false
     end
     local state = StorageNetwork2.inspectTerminalState(session.terminalObj)
@@ -1618,17 +1626,25 @@ function SN2CraftWindow:rebuildRenderCache()
     local wbMode = SN2CraftWindow.getPreferredWorkbenchMode(player)
     local effMult = self.hasWorkbench and SN2CraftUtils.calcWorkbenchEfficiency(self.workbenchCount, wbMode) or 1.0
     local effPct = tostring(math.floor(effMult * 100 + 0.5)) .. "%"
+    local maxBenches = (SN2_GetMaxWorkbenches and SN2_GetMaxWorkbenches()) or 1
+    local curBenches = math.floor(self.workbenchCount or 0)
 
     if self.hasWorkbench then
         if wbMode == "DELEGATED" then
-            cache.modeFit = fitTextToWidth(sn2Text("UI_SN2_CraftModeDelegateBanner", effPct), math.max(80, w - pad * 2 - statsW), FONT_SMALL)
+            cache.modeFit = fitTextToWidth(
+                    sn2Text("UI_SN2_CraftModeDelegateBanner", tostring(curBenches), tostring(maxBenches), effPct),
+                    math.max(80, w - pad * 2 - statsW), FONT_SMALL)
             cache.modeCol = { r = 0.45, g = 0.86, b = 0.98 }
         else
-            cache.modeFit = fitTextToWidth(sn2Text("UI_SN2_CraftModeAssistBanner", effPct), math.max(80, w - pad * 2 - statsW), FONT_SMALL)
+            cache.modeFit = fitTextToWidth(
+                    sn2Text("UI_SN2_CraftModeAssistBanner", tostring(curBenches), tostring(maxBenches), effPct),
+                    math.max(80, w - pad * 2 - statsW), FONT_SMALL)
             cache.modeCol = { r = 0.38, g = 0.95, b = 0.62 }
         end
     else
-        cache.modeFit = fitTextToWidth(sn2Text("UI_SN2_CraftModeBase"), math.max(80, w - pad * 2 - statsW), FONT_SMALL)
+        cache.modeFit = fitTextToWidth(
+                sn2Text("UI_SN2_CraftModeBase", "100%"),
+                math.max(80, w - pad * 2 - statsW), FONT_SMALL)
         cache.modeCol = { r = 0.82, g = 0.82, b = 0.86 }
     end
 

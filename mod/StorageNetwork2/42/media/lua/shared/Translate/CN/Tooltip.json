@@ -1,8 +1,8 @@
 {
-    "Tooltip_SN2_BuildTerminal": "AE2 独立存储网络主机。每套连通网络仅限 1 台，需连接通电房间并清空物品后方可搬运或拆除。",
-    "Tooltip_SN2_BuildCrate": "智能扩容板条箱，连入网络后提供 +80 普通区储藏容量，支持垂直叠放最多 3 层。",
-    "Tooltip_SN2_BuildFridge": "智能冷藏柜，连入网络后提供 +40 冷藏区储藏容量，并持续为易腐物品保鲜。",
-    "Tooltip_SN2_BuildIncinerator": "智能焚化炉，连入网络至少 1 台即可在终端界面启用安全销毁物品功能。",
-    "Tooltip_SN2_BuildWorkbench": "两格宽智能加工平台，自带工作平台与通电照明。连入存储网络后解锁两种制作模式：辅助制造需站立协作，每台工作台提供50%效率加成（最高4台累计300%速度），可正常获得经验；托管制造下玩家可自由离开，工作台独立后台制作，每台提供50%效率（最高4台200%速度），不产生经验。",
-    "Tooltip_SN2_BuildCable": "无碰撞体积的地面导通线缆，不提供容量，但可跨房间串联各类智能存储设备。"
+    "Tooltip_SN2_BuildTerminal": "智能存储终端主机，存储网络的核心设备，需要通电使用。",
+    "Tooltip_SN2_BuildCrate": "智能板条箱，接入网络以提升通用储物区容量，支持垂直堆叠3层。",
+    "Tooltip_SN2_BuildFridge": "智能冷藏柜，接入网络以提升冷藏储物区容量，提供冷藏功能。",
+    "Tooltip_SN2_BuildIncinerator": "智能焚化炉，接入网络以解锁销毁物品功能。",
+    "Tooltip_SN2_BuildWorkbench": "智能工作台，接入网络以解锁托管制造功能，并提高制造效率。",
+    "Tooltip_SN2_BuildCable": "智能线缆，可连接其他智能设备。"
 }

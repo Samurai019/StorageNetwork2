@@ -373,11 +373,11 @@ public final class NetworkTopology {
             DeviceRef host = info.terminals.get(0);
             info.hostTerminal = host.object;
             info.hostNetworkId = host.networkId;
-            info.powered = squareHasPower(host.square);
+            info.powered = !SN2SandboxConfig.isPowerRequired() || squareHasPower(host.square);
         }
         if (!info.conflict) {
-            info.normalMaxWeight = info.crates.size() * CAPACITY_PER_CRATE;
-            info.fridgeMaxWeight = info.fridges.size() * CAPACITY_PER_FRIDGE;
+            info.normalMaxWeight = info.crates.size() * SN2SandboxConfig.getCrateCapacity();
+            info.fridgeMaxWeight = info.fridges.size() * SN2SandboxConfig.getFridgeCapacity();
             info.hasIncinerator = !info.incinerators.isEmpty();
             info.hasWorkbench = !info.workbenches.isEmpty();
             info.workbenchCount = info.workbenches.isEmpty()
@@ -419,7 +419,9 @@ public final class NetworkTopology {
         String lightMode = resolveSteadyLightMode(info, vaultMgr);
         for (DeviceRef dev : info.allDevices) {
             if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type)) {
-                boolean wbPowered = !info.terminals.isEmpty() ? info.powered : squareHasPower(dev.square);
+                boolean wbPowered = !info.terminals.isEmpty()
+                        ? info.powered
+                        : (!SN2SandboxConfig.isPowerRequired() || squareHasPower(dev.square));
                 DeviceSpriteRegistry.applyWorkbenchVisual(dev.object, dev.dir, dev.half, 0, lightMode, true);
                 syncWorkbenchLight(dev.square, wbPowered);
             } else {

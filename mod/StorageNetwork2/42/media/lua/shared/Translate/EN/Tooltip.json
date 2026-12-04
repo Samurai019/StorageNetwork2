@@ -1,8 +1,8 @@
 {
-    "Tooltip_SN2_BuildTerminal": "AE2 standalone storage network host. Max 1 per connected network; requires power and must be empty before pickup or dismantling.",
-    "Tooltip_SN2_BuildCrate": "Smart storage crate. Adds +80 normal storage capacity when connected; stackable up to 3 high.",
-    "Tooltip_SN2_BuildFridge": "Smart fridge unit. Adds +40 refrigerated storage capacity when connected to preserve perishables.",
-    "Tooltip_SN2_BuildIncinerator": "Smart incinerator. Connecting at least 1 enables item deletion in the terminal UI.",
-    "Tooltip_SN2_BuildWorkbench": "2-tile smart processing platform with built-in crafting surface and powered lighting. Linked to a network, it offers two modes: Assist Mode keeps you at the terminal and adds 50% efficiency per bench up to 4 benches for 300% speed with full XP; Delegated Mode lets you move freely while benches work autonomously at 50% per bench up to 200% speed with no XP.",
-    "Tooltip_SN2_BuildCable": "Non-blocking floor conduit cable. Adds no capacity, but links smart storage devices across rooms."
+    "Tooltip_SN2_BuildTerminal": "Smart storage terminal host, the core unit of the storage network; requires power.",
+    "Tooltip_SN2_BuildCrate": "Smart crate. Connect to the network to expand normal storage capacity; stackable up to 3 high.",
+    "Tooltip_SN2_BuildFridge": "Smart fridge. Connect to the network to expand refrigerated storage capacity and keep perishables fresh.",
+    "Tooltip_SN2_BuildIncinerator": "Smart incinerator. Connect to the network to unlock item deletion.",
+    "Tooltip_SN2_BuildWorkbench": "Smart workbench. Connect to the network to unlock delegated crafting and boost crafting efficiency.",
+    "Tooltip_SN2_BuildCable": "Smart cable. Links other smart devices together."
 }

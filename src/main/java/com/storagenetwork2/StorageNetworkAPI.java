@@ -706,8 +706,14 @@ public class StorageNetworkAPI {
 
     public static KahluaTable getNetworkStatus(IsoObject terminalObj) {
         KahluaTable res = inspectTerminalState(terminalObj);
-        res.rawset("crateCapacityEach", NetworkTopology.CAPACITY_PER_CRATE);
-        res.rawset("fridgeCapacityEach", NetworkTopology.CAPACITY_PER_FRIDGE);
+        res.rawset("crateCapacityEach", SN2SandboxConfig.getCrateCapacity());
+        res.rawset("fridgeCapacityEach", SN2SandboxConfig.getFridgeCapacity());
+        res.rawset("maxWorkbenches", (double) SN2SandboxConfig.getMaxWorkbenches());
+        res.rawset("workbenchEfficiencyPercent", (double) SN2SandboxConfig.getWorkbenchEfficiencyPercent());
+        res.rawset("delegatedGrantXp", SN2SandboxConfig.isDelegatedGrantXp());
+        res.rawset("requirePower", SN2SandboxConfig.isPowerRequired());
+        res.rawset("terminalInteractRange", SN2SandboxConfig.getTerminalInteractRange());
+        res.rawset("transferTimePercent", (double) SN2SandboxConfig.getTransferTimePercent());
         res.rawset("fridgeFactor", (double) ItemClassifier.getSandboxFridgeFactor());
         res.rawset("foodRotSpeed", (double) ItemClassifier.getSandboxFoodRotSpeed());
         return res;

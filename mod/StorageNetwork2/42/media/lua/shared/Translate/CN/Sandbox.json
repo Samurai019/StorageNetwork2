@@ -1,0 +1,19 @@
+{
+    "Sandbox_StorageNetwork2": "智能存储网络2",
+    "Sandbox_SN2_RequirePower": "终端是否必须通电",
+    "Sandbox_SN2_RequirePower_tooltip": "开启后，存储终端与智能工作台必须在通电状态下（市政供电或运行中的发电机）才能工作；关闭后，断电环境下也能直接运行。",
+    "Sandbox_SN2_TerminalInteractRange": "终端最大交互距离（格）",
+    "Sandbox_SN2_TerminalInteractRange_tooltip": "玩家打开终端、存取物品以及保持终端界面不自动关闭的最大距离（默认 4.0 格）。",
+    "Sandbox_SN2_TransferTimePercent": "终端存取物品耗时百分比",
+    "Sandbox_SN2_TransferTimePercent_tooltip": "控制通过终端存入或取出物品时的读条耗时倍率（100 为原版标准耗时，50 为两倍快，设为 0 则瞬时存取）。",
+    "Sandbox_SN2_CrateCapacity": "智能板条箱容量",
+    "Sandbox_SN2_CrateCapacity_tooltip": "每台连入网络的智能板条箱为普通储藏区提供的负重上限（默认 80）。",
+    "Sandbox_SN2_FridgeCapacity": "智能冷藏柜容量",
+    "Sandbox_SN2_FridgeCapacity_tooltip": "每台连入网络的智能冷藏柜为冷藏区提供的负重上限（默认 40）。",
+    "Sandbox_SN2_MaxWorkbenches": "智能工作台有效数量上限",
+    "Sandbox_SN2_MaxWorkbenches_tooltip": "同一套存储网络中最多允许几台智能工作台叠加制作效率（默认 1 台）。",
+    "Sandbox_SN2_WorkbenchEfficiencyPercent": "单台智能工作台效率加成百分比",
+    "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "每台智能工作台提供的效率数值（默认 50）。辅助制造模式下在玩家 100% 基础上叠加，托管制造模式下仅累加工作台自身效率。",
+    "Sandbox_SN2_DelegatedGrantXp": "托管制造允许获得经验",
+    "Sandbox_SN2_DelegatedGrantXp_tooltip": "默认关闭：托管制造模式下工作台独立后台生产不会给玩家加技能经验；开启后，托管制造完成时也会照常获得经验。"
+}

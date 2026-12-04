@@ -1126,10 +1126,11 @@ function SN2TerminalWindow:checkTerminalGuard()
             return
         end
     end
+    local closeDist = (SN2_GetInteractRange and (SN2_GetInteractRange() + 0.5)) or MAX_INTERACT_DIST
     local dx = player:getX() - (sq:getX() + 0.5)
     local dy = player:getY() - (sq:getY() + 0.5)
     local dz = math.abs(player:getZ() - sq:getZ())
-    if dz > 0 or (dx * dx + dy * dy) > (MAX_INTERACT_DIST * MAX_INTERACT_DIST) then
+    if dz > 0 or (dx * dx + dy * dy) > (closeDist * closeDist) then
         player:Say(sn2Text("UI_SN2_ClosedTooFar"))
         self:close()
     end

@@ -1,6 +1,49 @@
 require "TimedActions/ISBaseTimedAction"
 
 -- ============================================================================
+-- 0. Shared Sandbox Option Helpers
+-- ============================================================================
+function SN2_GetSandboxBool(key, fallback)
+    local sb = SandboxVars and SandboxVars.StorageNetwork2
+    if sb and sb[key] ~= nil then
+        return sb[key] == true
+    end
+    return fallback
+end
+
+function SN2_GetSandboxNumber(key, fallback, minVal, maxVal)
+    local sb = SandboxVars and SandboxVars.StorageNetwork2
+    local v = sb and tonumber(sb[key])
+    if v == nil then
+        return fallback
+    end
+    if minVal ~= nil and v < minVal then v = minVal end
+    if maxVal ~= nil and v > maxVal then v = maxVal end
+    return v
+end
+
+function SN2_GetInteractRange()
+    return SN2_GetSandboxNumber("TerminalInteractRange", 4.0, 1.5, 15.0)
+end
+
+function SN2_GetTransferTimeScale()
+    local pct = SN2_GetSandboxNumber("TransferTimePercent", 100, 0, 500)
+    return pct / 100.0
+end
+
+function SN2_GetMaxWorkbenches()
+    return math.floor(SN2_GetSandboxNumber("MaxWorkbenches", 1, 1, 16) + 0.5)
+end
+
+function SN2_GetWorkbenchEffPercent()
+    return math.floor(SN2_GetSandboxNumber("WorkbenchEfficiencyPercent", 50, 10, 500) + 0.5)
+end
+
+function SN2_IsDelegatedGrantXp()
+    return SN2_GetSandboxBool("DelegatedGrantXp", false)
+end
+
+-- ============================================================================
 -- 1. Network Blue-Light Flicker Controller (Zero idle overhead)
 -- ============================================================================
 SN2TransferFlicker = SN2TransferFlicker or {}
@@ -166,10 +209,12 @@ end
 -- ============================================================================
 -- 2. Vanilla-Matched Transfer Time Formula
 -- ============================================================================
-local MAX_TERMINAL_DIST = 4.5
-
 function SN2_CalcTransferTime(character, unitWeight, fromSubBag)
     if character and character.isTimedActionInstant and character:isTimedActionInstant() then
+        return 1
+    end
+    local scale = SN2_GetTransferTimeScale()
+    if scale <= 0 then
         return 1
     end
     local base = fromSubBag and 120 or 50
@@ -177,7 +222,7 @@ function SN2_CalcTransferTime(character, unitWeight, fromSubBag)
     if w > 3.0 then w = 3.0 end
     if w < 0.05 then w = 0.05 end
 
-    local t = base * w
+    local t = base * w * scale
     if character and character.hasTrait and CharacterTrait then
         if CharacterTrait.DEXTROUS and character:hasTrait(CharacterTrait.DEXTROUS) then
             t = t * 0.5
@@ -197,10 +242,11 @@ local function isTerminalValidForTransfer(character, terminalObj)
     local sq = terminalObj:getSquare()
     if not sq then return false end
 
+    local maxDist = SN2_GetInteractRange() + 0.5
     local dx = character:getX() - (sq:getX() + 0.5)
     local dy = character:getY() - (sq:getY() + 0.5)
     local dz = math.abs(character:getZ() - sq:getZ())
-    if dz > 0 or (dx * dx + dy * dy) > (MAX_TERMINAL_DIST * MAX_TERMINAL_DIST) then
+    if dz > 0 or (dx * dx + dy * dy) > (maxDist * maxDist) then
         return false
     end
 

@@ -9,7 +9,7 @@ local trackedTerminals = {}
 
 local DEVICE_META = {
     TERMINAL = {
-        displayName = "AE2 Virtual Storage Terminal",
+        displayName = "SN2 Smart Storage Terminal",
         nameKey = "UI_SN2_DevName_TERMINAL",
         rotatable = true,
         solid = true,
@@ -875,10 +875,11 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             context:addOption(getText("UI_SN2_CtxOpenTerminal"), solidObj, function(targetObj)
                 local tSq = targetObj:getSquare()
                 if not tSq then return end
+                local openDist = SN2_GetInteractRange and SN2_GetInteractRange() or OPEN_MAX_DIST
                 local dx = player:getX() - (tSq:getX() + 0.5)
                 local dy = player:getY() - (tSq:getY() + 0.5)
                 local dz = math.abs(player:getZ() - tSq:getZ())
-                if dz > 0 or (dx * dx + dy * dy) > (OPEN_MAX_DIST * OPEN_MAX_DIST) then
+                if dz > 0 or (dx * dx + dy * dy) > (openDist * openDist) then
                     player:Say(getText("UI_SN2_CtxTooFar"))
                     return
                 end
@@ -893,10 +894,11 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
         end
     end
 
-    -- 2) Collapsible Debug Submenu
+    -- 2) Collapsible Debug Submenu (only visible when launched with -debug)
+    local isDebug = (isDebugEnabled and isDebugEnabled()) or (getCore and getCore():getDebug())
     local firstObj = worldobjects and worldobjects[1]
     local targetSq = firstObj and firstObj.getSquare and firstObj:getSquare()
-    if targetSq or solidObj or cableObj then
+    if isDebug and (targetSq or solidObj or cableObj) then
         local debugOpt = context:addOption(getText("UI_SN2_CtxDebugMenu"), nil, nil)
         local subMenu = ISContextMenu:getNew(context)
         context:addSubMenu(debugOpt, subMenu)

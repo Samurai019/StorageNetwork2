@@ -1,0 +1,19 @@
+{
+    "Sandbox_StorageNetwork2": "StorageNetwork2",
+    "Sandbox_SN2_RequirePower": "Terminal Requires Power",
+    "Sandbox_SN2_RequirePower_tooltip": "When enabled, terminals and smart workbenches require electricity (grid or active generator). Disable to allow operation without power.",
+    "Sandbox_SN2_TerminalInteractRange": "Terminal Interaction Range (Tiles)",
+    "Sandbox_SN2_TerminalInteractRange_tooltip": "Maximum distance in tiles for opening the terminal, transferring items, and keeping the terminal UI open (default 4.0).",
+    "Sandbox_SN2_TransferTimePercent": "Terminal Transfer Time (%)",
+    "Sandbox_SN2_TransferTimePercent_tooltip": "Duration multiplier in percent when depositing or withdrawing items via the terminal (100 = vanilla speed, 50 = 2x faster, 0 = instant).",
+    "Sandbox_SN2_CrateCapacity": "Smart Crate Capacity",
+    "Sandbox_SN2_CrateCapacity_tooltip": "Normal zone weight capacity added per connected Smart Crate (default 80).",
+    "Sandbox_SN2_FridgeCapacity": "Smart Fridge Capacity",
+    "Sandbox_SN2_FridgeCapacity_tooltip": "Refrigerated zone weight capacity added per connected Smart Fridge (default 40).",
+    "Sandbox_SN2_MaxWorkbenches": "Max Effective Smart Workbenches",
+    "Sandbox_SN2_MaxWorkbenches_tooltip": "Maximum number of Smart Workbenches that stack crafting efficiency in a single network (default 1).",
+    "Sandbox_SN2_WorkbenchEfficiencyPercent": "Efficiency Per Smart Workbench (%)",
+    "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "Efficiency percentage added by each Smart Workbench (default 50). Assist mode adds on top of player 100%; Delegated mode uses only workbench efficiency.",
+    "Sandbox_SN2_DelegatedGrantXp": "Delegated Mode Grants XP",
+    "Sandbox_SN2_DelegatedGrantXp_tooltip": "Disabled by default: autonomous Delegated crafting awards no player skill XP. Enable to grant normal recipe XP in Delegated mode."
+}

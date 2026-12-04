@@ -134,9 +134,11 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
     local fridges = math.floor(st.fridgeCount or 0)
     local incins = math.floor(st.incineratorCount or 0)
     local benches = math.floor(st.workbenchCount or 0)
-    local effBenches = math.min(4, math.max(0, benches))
-    local assistPct = 100 + effBenches * 50
-    local delegatePct = effBenches * 50
+    local maxBenches = math.floor(st.maxWorkbenches or (SN2_GetMaxWorkbenches and SN2_GetMaxWorkbenches()) or 1)
+    local perBenchPct = math.floor(st.workbenchEfficiencyPercent or (SN2_GetWorkbenchEffPercent and SN2_GetWorkbenchEffPercent()) or 50)
+    local effBenches = math.min(maxBenches, math.max(0, benches))
+    local assistPct = 100 + effBenches * perBenchPct
+    local delegatePct = effBenches * perBenchPct
     local cables = math.floor(st.cableCount or 0)
 
     self.topoLines = {
