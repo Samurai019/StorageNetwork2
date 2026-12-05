@@ -76,7 +76,7 @@ module StorageNetwork2
         Icon = SN2_WirelessTerminal,
         DisappearOnUse = false,
         KeepOnDeplete = true,
-        UseDelta = 0.01,
+        UseDelta = 0.0001,
         UseWhileEquipped = false,
         ActivatedItem = false,
         TicksPerEquipUse = 0,

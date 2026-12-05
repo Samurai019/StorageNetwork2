@@ -303,6 +303,16 @@ public final class NetworkTopology {
         if (terminalObj == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
             return 1.0;
         }
+        String batType = getBackupBatteryType(terminalObj);
+        if (!batType.isEmpty()) {
+            String lower = batType.toLowerCase();
+            if (batType.startsWith("Base.CarBattery") || lower.contains("carbattery")) {
+                return 10.0;
+            }
+            if ("Base.Battery".equals(batType)) {
+                return 1.0;
+            }
+        }
         Object v = terminalObj.getModData().rawget("sn2BackupBatCapMult");
         if (v instanceof Number n && n.doubleValue() > 0.0) {
             return n.doubleValue();

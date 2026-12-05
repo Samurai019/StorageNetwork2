@@ -401,9 +401,24 @@ public class StorageNetworkAPI {
         return res;
     }
 
+    private static double resolveExactWirelessBattery(DrainableComboItem d) {
+        double itemFloat = Math.max(0.0, Math.min(1.0, d.getCurrentUsesFloat()));
+        if (d.hasModData() && d.getModData() != null) {
+            Object raw = d.getModData().rawget("sn2BatteryExact");
+            if (raw instanceof Number n) {
+                double exact = Math.max(0.0, Math.min(1.0, n.doubleValue()));
+                double tol = Math.max(0.015, d.getUseDelta() * 1.5);
+                if (Math.abs(exact - itemFloat) <= tol) {
+                    return exact;
+                }
+            }
+        }
+        return itemFloat;
+    }
+
     public static double getWirelessBatteryLevel(InventoryItem item) {
         if (item instanceof DrainableComboItem d) {
-            return Math.max(0.0f, Math.min(1.0f, d.getCurrentUsesFloat()));
+            return resolveExactWirelessBattery(d);
         }
         return 0.0;
     }
@@ -416,14 +431,21 @@ public class StorageNetworkAPI {
             res.rawset("drained", 0.0);
             return res;
         }
-        float cur = Math.max(0.0f, Math.min(1.0f, d.getCurrentUsesFloat()));
+        double cur = resolveExactWirelessBattery(d);
         double perKg = SN2SandboxConfig.getWirelessBatteryDrainPerKg();
         double delta = Math.max(0.0, weightKg) * perKg;
-        float next = (float) Math.max(0.0, cur - delta);
-        d.setCurrentUsesFloat(next);
+        double next = Math.max(0.0, cur - delta);
+        KahluaTable md = d.getModData();
+        if (md != null) {
+            md.rawset("sn2BatteryExact", next);
+        }
+        d.setCurrentUsesFloat((float) next);
+        if (next <= 0.0001) {
+            d.setCurrentUses(0);
+        }
         res.rawset("ok", true);
-        res.rawset("remaining", (double) next);
-        res.rawset("drained", (double) (cur - next));
+        res.rawset("remaining", next);
+        res.rawset("drained", cur - next);
         return res;
     }
 
@@ -439,19 +461,16 @@ public class StorageNetworkAPI {
         if (ft == null || ft.isEmpty()) {
             return 0.0;
         }
-        String lower = ft.toLowerCase();
-        if (lower.contains("deepcycle") || lower.contains("deep_cycle")) {
-            return 1.0;
-        }
         if ("Base.Battery".equals(ft)) {
             return 1.0;
         }
+        String lower = ft.toLowerCase();
         if (ft.startsWith("Base.CarBattery") || lower.contains("carbattery")) {
-            return 1.0;
+            return 10.0;
         }
         try {
             if (item.hasTag(zombie.scripting.objects.ItemTag.get(zombie.scripting.objects.ResourceLocation.of("base:carbattery")))) {
-                return 1.0;
+                return 10.0;
             }
         } catch (Throwable ignored) {
         }
@@ -561,7 +580,8 @@ public class StorageNetworkAPI {
             return res;
         }
         double perKg = SN2SandboxConfig.getWirelessBatteryDrainPerKg();
-        double delta = Math.max(0.0, weightKg) * perKg;
+        double mult = Math.max(1.0, rt.info.backupBatteryCapMult);
+        double delta = (Math.max(0.0, weightKg) * perKg) / mult;
         double cur = rt.info.backupBatteryCharge;
         double next = Math.max(0.0, cur - delta);
         boolean depleted = (next <= 0.0001);

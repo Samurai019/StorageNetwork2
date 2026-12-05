@@ -204,7 +204,7 @@ public final class NetworkVaultManager {
         NetworkSnapshot s = getSnapshot(networkId);
         if (s == null || s.backupBatteryCharge <= 0.0) return 0.0;
         double perKg = SN2SandboxConfig.getWirelessBatteryDrainPerKg();
-        double delta = Math.max(0.0, weightKg) * perKg;
+        double delta = (Math.max(0.0, weightKg) * perKg) / Math.max(1.0, s.backupBatteryCapMult);
         double next = Math.max(0.0, s.backupBatteryCharge - delta);
         if (Double.compare(next, s.backupBatteryCharge) != 0) {
             s.backupBatteryCharge = next;
