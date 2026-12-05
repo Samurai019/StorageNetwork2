@@ -26,6 +26,7 @@ public final class DeviceSpriteRegistry {
     public static final String TYPE_INCINERATOR = "INCINERATOR";
     public static final String TYPE_CABLE = "CABLE";
     public static final String TYPE_WORKBENCH = "WORKBENCH";
+    public static final String TYPE_WIRELESS_STATION = "WIRELESS_STATION";
 
     public static final String LIGHT_OFF = "OFF";
     public static final String LIGHT_GREEN = "GREEN";
@@ -88,6 +89,7 @@ public final class DeviceSpriteRegistry {
                 int id = Integer.parseInt(spriteName.substring(SHEET_PREFIX.length()));
                 if (id >= 0 && id <= 3) return TYPE_TERMINAL;
                 if (id == 4) return TYPE_CRATE;
+                if (id == 5) return TYPE_WIRELESS_STATION;
                 if (id >= 8 && id <= 11) return TYPE_FRIDGE;
                 if (id >= 12 && id <= 15) return TYPE_INCINERATOR;
                 if (id >= 16 && id <= 31) return TYPE_CABLE;
@@ -107,6 +109,7 @@ public final class DeviceSpriteRegistry {
         if (spriteName.startsWith("sn2_incin_")) return TYPE_INCINERATOR;
         if (spriteName.startsWith("sn2_cable_")) return TYPE_CABLE;
         if (spriteName.startsWith("sn2_bench_")) return TYPE_WORKBENCH;
+        if (spriteName.startsWith("sn2_wireless_")) return TYPE_WIRELESS_STATION;
         return "";
     }
 
@@ -182,6 +185,8 @@ public final class DeviceSpriteRegistry {
         switch (t) {
             case TYPE_CRATE:
                 return 4;
+            case TYPE_WIRELESS_STATION:
+                return 5;
             case TYPE_FRIDGE:
                 return 8 + idx;
             case TYPE_INCINERATOR:
@@ -261,7 +266,7 @@ public final class DeviceSpriteRegistry {
             return false;
         }
 
-        int[] solidSlots = { 0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15 };
+        int[] solidSlots = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15 };
         for (int sid : solidSlots) {
             IsoSprite spr = mgr.getSprite(SHEET_PREFIX + sid);
             PropertyContainer props = (spr != null) ? spr.getProperties() : null;

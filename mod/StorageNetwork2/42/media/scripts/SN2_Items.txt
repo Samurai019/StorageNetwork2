@@ -58,4 +58,32 @@ module StorageNetwork2
         Weight = 25.0,
         Icon = SN2_Workbench,
     }
+
+    item SmartWirelessStation
+    {
+        DisplayCategory = Furniture,
+        ItemType = base:moveable,
+        WorldObjectSprite = sn2_devices_01_5,
+        Weight = 15.0,
+        Icon = SN2_WirelessStation,
+    }
+
+    item SmartWirelessTerminal
+    {
+        DisplayCategory = Electronics,
+        ItemType = base:drainable,
+        Weight = 0.6,
+        Icon = SN2_WirelessTerminal,
+        DisappearOnUse = false,
+        KeepOnDeplete = true,
+        UseDelta = 0.01,
+        UseWhileEquipped = false,
+        ActivatedItem = false,
+        TicksPerEquipUse = 0,
+        cantBeConsolidated = true,
+        Tags = base:usesbattery,
+        AttachmentType = Walkie,
+        StaticModel = WalkieTalkieUSArmy,
+        WorldStaticModel = WalkieTalkieUSArmy,
+    }
 }

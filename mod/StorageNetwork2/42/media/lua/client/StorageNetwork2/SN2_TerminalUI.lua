@@ -536,11 +536,16 @@ function SN2SplitHandle:render()
 end
 
 -- Main Terminal Window
-function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj, craftExpanded, storagePaneW, craftPaneW)
+function SN2TerminalWindow:new(x, y, width, height, playerNum, terminalObj, craftExpanded, storagePaneW, craftPaneW, wirelessItem)
     local o = ISCollapsableWindow:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
-    o.title = sn2Text("UI_SN2_Title")
+    o.wirelessItem = wirelessItem
+    o.remoteUnloaded = false
+    o.usingBackupBattery = false
+    o.backupBatteryCharge = 0
+    o.backupBatteryName = ""
+    o.title = wirelessItem and sn2Text("UI_SN2_WirelessTitleDefault") or sn2Text("UI_SN2_Title")
     o.playerNum = playerNum or 0
     o.terminalObj = terminalObj
     o.activeZone = "NORMAL" -- "NORMAL" or "FRIDGE"
@@ -602,7 +607,7 @@ function SN2TerminalWindow:handleDroppedDrag(targetZone)
     ISMouseDrag.dragging = nil
 
     if dragged and #dragged > 0 then
-        SN2_QueueDeposit(player, self.terminalObj, dragged, zone)
+        SN2_QueueDeposit(player, self.terminalObj, dragged, zone, self.wirelessItem)
     end
 end
 
@@ -811,7 +816,7 @@ function SN2TerminalWindow:createChildren()
         self.splitHandle:setVisible(self.craftExpanded == true)
         self:addChild(self.splitHandle)
 
-        self.craftPanel = SN2CraftPanel:new(514, 32, 500, 500, self.playerNum, self.terminalObj)
+        self.craftPanel = SN2CraftPanel:new(514, 32, 500, 500, self.playerNum, self.terminalObj, self.wirelessItem)
         self.craftPanel:initialise()
         self.craftPanel:instantiate()
         self.craftPanel:setVisible(self.craftExpanded == true)
@@ -1105,26 +1110,119 @@ function SN2TerminalWindow:onOpenUpgrades()
     SN2UpgradeWindow.openOrFocus(self.playerNum, self.terminalObj)
 end
 
+function SN2TerminalWindow:updateTitleBar()
+    if self.wirelessItem or type(self.terminalObj) == "string" then
+        local pct = 0
+        if self.wirelessItem and StorageNetwork2 then
+            pct = math.floor(StorageNetwork2.getWirelessBatteryLevel(self.wirelessItem) * 100 + 0.5)
+        end
+        local title = sn2Text("UI_SN2_WirelessWindowTitle", tostring(pct) .. "%")
+        if self.remoteUnloaded then
+            title = title .. " " .. sn2Text("UI_SN2_WirelessCachedTag")
+        end
+        if self.setTitle then
+            self:setTitle(title)
+        else
+            self.title = title
+        end
+    else
+        local title = sn2Text("UI_SN2_Title")
+        if self.usingBackupBattery then
+            local bPct = math.floor((self.backupBatteryCharge or 0) * 100 + 0.5)
+            local bName = (self.backupBatteryName and self.backupBatteryName ~= "") and self.backupBatteryName or sn2Text("UI_SN2_TermBatteryFallbackName")
+            title = sn2Text("UI_SN2_TermBackupTitle", tostring(bPct) .. "%", tostring(bName))
+        end
+        if self.setTitle then
+            self:setTitle(title)
+        else
+            self.title = title
+        end
+    end
+end
+
 function SN2TerminalWindow:checkTerminalGuard()
     if not self.terminalObj then return end
-    local sq = self.terminalObj:getSquare()
     local player = getSpecificPlayer(self.playerNum)
-    if not sq or not player or player:isDead() then
+    if not player or player:isDead() then
         self:close()
         return
     end
-    if not SN2_SquareHasPower(sq) then
-        player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+
+    if self.wirelessItem ~= nil or type(self.terminalObj) == "string" then
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            player:Say(sn2Text("UI_SN2_WirelessDisabled"))
+            self:close()
+            return
+        end
+        if self.wirelessItem ~= nil then
+            if SN2_PlayerHasItem and not SN2_PlayerHasItem(player, self.wirelessItem) then
+                player:Say(sn2Text("UI_SN2_WirelessLostItem"))
+                self:close()
+                return
+            end
+            if StorageNetwork2 and StorageNetwork2.getWirelessBatteryLevel(self.wirelessItem) <= 0.0001 then
+                player:Say(sn2Text("UI_SN2_WirelessBatteryEmpty"))
+                self:close()
+                return
+            end
+        end
+        if StorageNetwork2 then
+            local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
+            if not st or not st.valid then
+                player:Say(sn2Text("UI_SN2_WirelessNotFound"))
+                self:close()
+                return
+            end
+            if st.conflict then
+                player:Say(sn2Text("UI_SN2_ClosedConflict"))
+                self:close()
+                return
+            end
+            if not st.powered then
+                player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+                self:close()
+                return
+            end
+            if not st.hasWirelessStation then
+                player:Say(sn2Text("UI_SN2_WirelessNoStation"))
+                self:close()
+                return
+            end
+            self.remoteUnloaded = (st.remoteUnloaded == true)
+        end
+        self:updateTitleBar()
+        return
+    end
+
+    local sq = self.terminalObj:getSquare()
+    if not sq then
         self:close()
         return
     end
     if StorageNetwork2 then
         local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
-        if st and st.conflict then
+        if not st or not st.valid then
+            self:close()
+            return
+        end
+        if st.conflict then
             player:Say(sn2Text("UI_SN2_ClosedConflict"))
             self:close()
             return
         end
+        if not st.powered then
+            player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+            self:close()
+            return
+        end
+        self.usingBackupBattery = (st.usingBackupBattery == true)
+        self.backupBatteryCharge = st.backupBatteryCharge or 0
+        self.backupBatteryName = st.backupBatteryName or ""
+        self:updateTitleBar()
+    elseif not SN2_SquareHasPower(sq) then
+        player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+        self:close()
+        return
     end
     local closeDist = (SN2_GetInteractRange and (SN2_GetInteractRange() + 0.5)) or MAX_INTERACT_DIST
     local dx = player:getX() - (sq:getX() + 0.5)
@@ -1209,7 +1307,12 @@ function SN2TerminalWindow:refreshData()
     self.hasIncinerator = (res.hasIncinerator == true)
     self.networkOverloaded = (res.overloaded == true)
     self.networkConflict = (res.conflict == true)
+    self.remoteUnloaded = (res.remoteUnloaded == true)
+    self.usingBackupBattery = (res.usingBackupBattery == true)
+    self.backupBatteryCharge = res.backupBatteryCharge or 0
+    self.backupBatteryName = res.backupBatteryName or ""
     self.lastQueryMs = res.elapsedMs or 0
+    self:updateTitleBar()
 
     if self.deleteBtn then
         self.deleteBtn:setVisible(self.hasIncinerator and not self.networkConflict)
@@ -1360,7 +1463,7 @@ function SN2TerminalWindow:withdrawSelected(qty)
     local requested = (qty < 0) and -1 or qty
     if requested == 0 then return end
 
-    SN2_QueueWithdraw(player, self.terminalObj, self.activeZone, keys, requested)
+    SN2_QueueWithdraw(player, self.terminalObj, self.activeZone, keys, requested, self.wirelessItem)
 end
 
 function SN2TerminalWindow:onRequestDeleteSelected()
@@ -1445,12 +1548,16 @@ function SN2TerminalWindow:close()
     SN2TerminalWindow.instance = nil
 end
 
-function SN2TerminalWindow.openForObject(playerNum, terminalObj)
+function SN2TerminalWindow.openWithTarget(playerNum, terminalTarget, wirelessItem)
     if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-        SN2TerminalWindow.instance.terminalObj = terminalObj
+        SN2TerminalWindow.instance.terminalObj = terminalTarget
+        SN2TerminalWindow.instance.wirelessItem = wirelessItem
+        SN2TerminalWindow.instance.remoteUnloaded = false
         if SN2TerminalWindow.instance.craftPanel then
-            SN2TerminalWindow.instance.craftPanel.terminalObj = terminalObj
+            SN2TerminalWindow.instance.craftPanel.terminalObj = terminalTarget
+            SN2TerminalWindow.instance.craftPanel.wirelessItem = wirelessItem
         end
+        SN2TerminalWindow.instance:updateTitleBar()
         SN2TerminalWindow.instance:refreshData()
         SN2TerminalWindow.instance:bringToTop()
         if SN2CraftPanel and SN2CraftPanel.markInstanceDirty then
@@ -1498,12 +1605,25 @@ function SN2TerminalWindow.openForObject(playerNum, terminalObj)
     x = math.max(0, math.min(x, screenW - w))
     y = math.max(0, math.min(y, screenH - h))
 
-    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalObj, craftExpanded, storagePaneW, craftPaneW)
+    local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalTarget, craftExpanded, storagePaneW, craftPaneW, wirelessItem)
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)
+    win:updateTitleBar()
     SN2TerminalWindow.instance = win
     if win.craftExpanded and win.craftPanel then
         win.craftPanel:refreshRecipes(false)
     end
+end
+
+function SN2TerminalWindow.openForObject(playerNum, terminalObj)
+    SN2TerminalWindow.openWithTarget(playerNum, terminalObj, nil)
+end
+
+function SN2TerminalWindow.openForWireless(playerNum, wirelessItem)
+    if not wirelessItem then return end
+    local md = wirelessItem:getModData()
+    local netId = md and md.sn2NetworkId
+    if not netId or netId == "" then return end
+    SN2TerminalWindow.openWithTarget(playerNum, netId, wirelessItem)
 end

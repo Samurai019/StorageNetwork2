@@ -67,6 +67,7 @@ public final class NetworkTopology {
         public final List<DeviceRef> incinerators = new ArrayList<>();
         public final List<DeviceRef> workbenches = new ArrayList<>();
         public final List<DeviceRef> cables = new ArrayList<>();
+        public final List<DeviceRef> wirelessStations = new ArrayList<>();
         public final Set<IsoGridSquare> visitedSquares = new HashSet<>();
 
         public boolean conflict = false;
@@ -78,6 +79,13 @@ public final class NetworkTopology {
         public boolean hasIncinerator = false;
         public boolean hasWorkbench = false;
         public int workbenchCount = 0;
+        public boolean hasWirelessStation = false;
+        public boolean usingBackupBattery = false;
+        public boolean hasBackupBattery = false;
+        public double backupBatteryCharge = 0.0;
+        public double backupBatteryCapMult = 1.0;
+        public String backupBatteryName = "";
+        public String backupBatteryType = "";
     }
 
     public static String getDeviceType(IsoObject obj) {
@@ -265,9 +273,7 @@ public final class NetworkTopology {
         return false;
     }
 
-    public static boolean squareHasPower(IsoGridSquare sq) {
-        if (sq == null) return false;
-        if (sq.haveElectricity()) return true;
+    public static boolean isGridPowerActive() {
         try {
             int shutDay = (SandboxOptions.instance != null) ? SandboxOptions.instance.getElecShutModifier() : -1;
             if (shutDay > -1 && GameTime.getInstance() != null && GameTime.getInstance().getNightsSurvived() < shutDay) {
@@ -276,6 +282,53 @@ public final class NetworkTopology {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    public static boolean hasGeneratorPower(IsoGridSquare sq) {
+        return sq != null && sq.haveElectricity();
+    }
+
+    public static double getBackupBatteryCharge(IsoObject terminalObj) {
+        if (terminalObj == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
+            return 0.0;
+        }
+        Object v = terminalObj.getModData().rawget("sn2BackupBatCharge");
+        if (v instanceof Number n) {
+            return Math.max(0.0, Math.min(1.0, n.doubleValue()));
+        }
+        return 0.0;
+    }
+
+    public static double getBackupBatteryCapMult(IsoObject terminalObj) {
+        if (terminalObj == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
+            return 1.0;
+        }
+        Object v = terminalObj.getModData().rawget("sn2BackupBatCapMult");
+        if (v instanceof Number n && n.doubleValue() > 0.0) {
+            return n.doubleValue();
+        }
+        return 1.0;
+    }
+
+    public static String getBackupBatteryName(IsoObject terminalObj) {
+        if (terminalObj == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
+            return "";
+        }
+        Object v = terminalObj.getModData().rawget("sn2BackupBatName");
+        return (v instanceof String s) ? s : "";
+    }
+
+    public static String getBackupBatteryType(IsoObject terminalObj) {
+        if (terminalObj == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
+            return "";
+        }
+        Object v = terminalObj.getModData().rawget("sn2BackupBatType");
+        return (v instanceof String s) ? s : "";
+    }
+
+    public static boolean squareHasPower(IsoGridSquare sq) {
+        if (sq == null) return false;
+        return hasGeneratorPower(sq) || isGridPowerActive();
     }
 
     public static int computeCableMask(IsoGridSquare sq) {
@@ -351,6 +404,9 @@ public final class NetworkTopology {
                     case DeviceSpriteRegistry.TYPE_CABLE:
                         info.cables.add(ref);
                         break;
+                    case DeviceSpriteRegistry.TYPE_WIRELESS_STATION:
+                        info.wirelessStations.add(ref);
+                        break;
                     default:
                         break;
                 }
@@ -373,7 +429,16 @@ public final class NetworkTopology {
             DeviceRef host = info.terminals.get(0);
             info.hostTerminal = host.object;
             info.hostNetworkId = host.networkId;
-            info.powered = !SN2SandboxConfig.isPowerRequired() || squareHasPower(host.square);
+            boolean hasExternalPower = !SN2SandboxConfig.isPowerRequired() || squareHasPower(host.square);
+            double batCharge = getBackupBatteryCharge(host.object);
+            String batType = getBackupBatteryType(host.object);
+            info.backupBatteryCharge = batCharge;
+            info.backupBatteryCapMult = getBackupBatteryCapMult(host.object);
+            info.backupBatteryName = getBackupBatteryName(host.object);
+            info.backupBatteryType = batType;
+            info.hasBackupBattery = !batType.isEmpty();
+            info.powered = hasExternalPower || batCharge > 0.0001;
+            info.usingBackupBattery = (!hasExternalPower) && (batCharge > 0.0001);
         }
         if (!info.conflict) {
             info.normalMaxWeight = info.crates.size() * SN2SandboxConfig.getCrateCapacity();
@@ -383,6 +448,10 @@ public final class NetworkTopology {
             info.workbenchCount = info.workbenches.isEmpty()
                     ? 0
                     : Math.max(1, (info.workbenches.size() + 1) / 2);
+            info.hasWirelessStation = !info.wirelessStations.isEmpty();
+            if (vaultMgr != null && info.terminals.size() == 1 && !info.hostNetworkId.isEmpty()) {
+                vaultMgr.updateSnapshot(info.hostNetworkId, info);
+            }
         }
         return info;
     }

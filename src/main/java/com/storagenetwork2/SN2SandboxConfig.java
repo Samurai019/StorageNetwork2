@@ -79,4 +79,12 @@ public final class SN2SandboxConfig {
     public static boolean isDelegatedGrantXp() {
         return getBool("StorageNetwork2.DelegatedGrantXp", false);
     }
+
+    public static boolean isWirelessEnabled() {
+        return getBool("StorageNetwork2.EnableWirelessTerminal", true);
+    }
+
+    public static double getWirelessBatteryDrainPerKg() {
+        return getDouble("StorageNetwork2.WirelessBatteryDrainPerKg", 0.005, 0.0, 0.1);
+    }
 }

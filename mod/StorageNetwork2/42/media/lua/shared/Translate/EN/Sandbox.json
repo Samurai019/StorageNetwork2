@@ -15,5 +15,9 @@
     "Sandbox_SN2_WorkbenchEfficiencyPercent": "Efficiency Per Smart Workbench (%)",
     "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "Efficiency percentage added by each Smart Workbench (default 50). Assist mode adds on top of player 100%; Delegated mode uses only workbench efficiency.",
     "Sandbox_SN2_DelegatedGrantXp": "Delegated Mode Grants XP",
-    "Sandbox_SN2_DelegatedGrantXp_tooltip": "Disabled by default: autonomous Delegated crafting awards no player skill XP. Enable to grant normal recipe XP in Delegated mode."
+    "Sandbox_SN2_DelegatedGrantXp_tooltip": "Disabled by default: autonomous Delegated crafting awards no player skill XP. Enable to grant normal recipe XP in Delegated mode.",
+    "Sandbox_SN2_EnableWirelessTerminal": "Enable Wireless Station & Personal Terminal",
+    "Sandbox_SN2_EnableWirelessTerminal_tooltip": "When enabled, players can build the Smart Wireless Station and craft/use the Smart Personal Wireless Terminal for map-wide remote access. Disable to lock wireless crafting, building, and remote connections.",
+    "Sandbox_SN2_WirelessBatteryDrainPerKg": "Wireless Battery Drain Per Weight Unit",
+    "Sandbox_SN2_WirelessBatteryDrainPerKg_tooltip": "Fraction of handheld battery charge drained per 1.0 weight transferred remotely through the Smart Personal Wireless Terminal (default 0.005 = 200 weight per full battery; 0 disables drain)."
 }

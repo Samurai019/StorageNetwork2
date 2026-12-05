@@ -47,3 +47,15 @@ option StorageNetwork2.DelegatedGrantXp
 	type = boolean, default = false,
 	page = StorageNetwork2, translation = SN2_DelegatedGrantXp,
 }
+
+option StorageNetwork2.EnableWirelessTerminal
+{
+	type = boolean, default = true,
+	page = StorageNetwork2, translation = SN2_EnableWirelessTerminal,
+}
+
+option StorageNetwork2.WirelessBatteryDrainPerKg
+{
+	type = double, min = 0.0, max = 0.1, default = 0.005,
+	page = StorageNetwork2, translation = SN2_WirelessBatteryDrainPerKg,
+}

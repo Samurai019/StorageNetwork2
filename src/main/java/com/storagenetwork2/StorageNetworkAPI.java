@@ -7,10 +7,14 @@ import zombie.ZomboidFileSystem;
 import zombie.characters.IsoGameCharacter;
 import zombie.entity.components.crafting.recipe.HandcraftLogic;
 import zombie.inventory.InventoryItem;
+import zombie.inventory.InventoryItemFactory;
 import zombie.inventory.ItemContainer;
+import zombie.inventory.types.DrainableComboItem;
 import zombie.inventory.types.Food;
+import zombie.iso.IsoCell;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
+import zombie.iso.IsoWorld;
 import zombie.iso.objects.IsoWorldInventoryObject;
 import zombie.scripting.entity.components.crafting.CraftRecipe;
 
@@ -123,16 +127,20 @@ public class StorageNetworkAPI {
         }
     }
 
-    public static void pulseNetworkTransferLights(IsoObject terminalObj, boolean active, String zoneName) {
-        NetworkTopology.pulseTransferLights(terminalObj, active, zoneName, VAULTS);
+    public static void pulseNetworkTransferLights(Object target, boolean active, String zoneName) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.terminalObj == null) return;
+        NetworkTopology.pulseTransferLights(rt.terminalObj, active, zoneName, VAULTS);
     }
 
     public static void removeWorkbenchLightAtSquare(IsoGridSquare sq) {
         NetworkTopology.removeWorkbenchLightAtSquare(sq);
     }
 
-    public static void setWorkbenchWorkingAnimation(IsoObject terminalObj, boolean active, int frameIndex) {
-        NetworkTopology.setWorkbenchWorkingAnimation(terminalObj, active, frameIndex, VAULTS);
+    public static void setWorkbenchWorkingAnimation(Object target, boolean active, int frameIndex) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.terminalObj == null) return;
+        NetworkTopology.setWorkbenchWorkingAnimation(rt.terminalObj, active, frameIndex, VAULTS);
     }
 
     public static boolean isTerminalEmpty(IsoObject terminalObj) {
@@ -152,37 +160,30 @@ public class StorageNetworkAPI {
     }
 
     public static KahluaTable queryCraftRecipes(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter chr,
             KahluaTable realContainers,
             String searchText,
             String categoryFilter,
             boolean onlyCraftable
     ) {
-        if (terminalObj == null || terminalObj.getSquare() == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.info.conflict || !rt.info.powered) {
             KahluaTable res = CraftEngine.queryCraftRecipes(chr, realContainers, null, false, searchText, categoryFilter, onlyCraftable);
             res.rawset("hasWorkbench", false);
             res.rawset("workbenchCount", 0.0);
             return res;
         }
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
-        if (info.conflict || !info.powered) {
-            KahluaTable res = CraftEngine.queryCraftRecipes(chr, realContainers, null, false, searchText, categoryFilter, onlyCraftable);
-            res.rawset("hasWorkbench", false);
-            res.rawset("workbenchCount", 0.0);
-            return res;
-        }
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = getVaultIfPresent(netId);
-        boolean coolingActive = !info.fridges.isEmpty();
+        StorageVault vault = getVaultIfPresent(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
         KahluaTable res = CraftEngine.queryCraftRecipes(chr, realContainers, vault, coolingActive, searchText, categoryFilter, onlyCraftable);
-        res.rawset("hasWorkbench", info.hasWorkbench);
-        res.rawset("workbenchCount", (double) info.workbenchCount);
+        res.rawset("hasWorkbench", rt.info.hasWorkbench);
+        res.rawset("workbenchCount", (double) rt.info.workbenchCount);
         return res;
     }
 
     public static KahluaTable getCraftRecipeDetail(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter chr,
             KahluaTable realContainers,
             String recipeName,
@@ -192,15 +193,12 @@ public class StorageNetworkAPI {
         boolean hasWorkbench = false;
         int workbenchCount = 0;
         StorageVault vault = null;
-        if (terminalObj != null && terminalObj.getSquare() != null) {
-            NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
-            if (!info.conflict && info.powered) {
-                String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-                vault = getVaultIfPresent(netId);
-                coolingActive = !info.fridges.isEmpty();
-                hasWorkbench = info.hasWorkbench;
-                workbenchCount = info.workbenchCount;
-            }
+        ResolvedTarget rt = resolveTarget(target);
+        if (rt.valid && !rt.info.conflict && rt.info.powered) {
+            vault = getVaultIfPresent(rt.networkId);
+            coolingActive = rt.fridgeCount > 0;
+            hasWorkbench = rt.info.hasWorkbench;
+            workbenchCount = rt.info.workbenchCount;
         }
         KahluaTable res = CraftEngine.getCraftRecipeDetail(chr, realContainers, vault, coolingActive, recipeName, preferredTypes);
         res.rawset("hasWorkbench", hasWorkbench);
@@ -209,25 +207,24 @@ public class StorageNetworkAPI {
     }
 
     public static KahluaTable planCraftStep(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter chr,
             KahluaTable realContainers,
             String recipeName,
             KahluaTable preferredTypes
     ) {
-        if (terminalObj == null || terminalObj.getSquare() == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
             return CraftEngine.planCraftStep(chr, realContainers, null, false, recipeName, preferredTypes);
         }
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
-        if (info.conflict || !info.powered) {
+        if (rt.info.conflict || !rt.info.powered) {
             KahluaTable err = LuaManager.platform.newTable();
             err.rawset("ok", false);
-            err.rawset("reason", info.conflict ? "CONFLICT" : "NO_POWER");
+            err.rawset("reason", rt.info.conflict ? "CONFLICT" : "NO_POWER");
             return err;
         }
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = getVaultIfPresent(netId);
-        boolean coolingActive = !info.fridges.isEmpty();
+        StorageVault vault = getVaultIfPresent(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
         return CraftEngine.planCraftStep(chr, realContainers, vault, coolingActive, recipeName, preferredTypes);
     }
 
@@ -259,6 +256,21 @@ public class StorageNetworkAPI {
         }
     }
 
+    private static final class ResolvedTarget {
+        boolean valid = false;
+        boolean remoteUnloaded = false;
+        String wirelessError = "";
+        String networkId = "";
+        IsoObject terminalObj = null;
+        NetworkTopology.TopologyInfo info = new NetworkTopology.TopologyInfo();
+        int terminalCount = 0;
+        int crateCount = 0;
+        int fridgeCount = 0;
+        int incineratorCount = 0;
+        int cableCount = 0;
+        int wirelessStationCount = 0;
+    }
+
     private static NetworkTopology.TopologyInfo scanTerminal(IsoObject terminalObj) {
         if (terminalObj == null) return new NetworkTopology.TopologyInfo();
         NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
@@ -267,14 +279,337 @@ public class StorageNetworkAPI {
         return NetworkTopology.scanFromSquare(sq, VAULTS);
     }
 
-    public static KahluaTable inspectTerminalState(IsoObject terminalObj) {
+    private static ResolvedTarget resolveTarget(Object target) {
+        ResolvedTarget rt = new ResolvedTarget();
+        if (target instanceof IsoObject obj) {
+            if (obj.getSquare() == null) {
+                return rt;
+            }
+            rt.networkId = NetworkTopology.ensureTerminalIdentity(obj, VAULTS);
+            rt.terminalObj = obj;
+            rt.info = NetworkTopology.scanFromSquare(obj.getSquare(), VAULTS);
+            rt.valid = true;
+            rt.terminalCount = rt.info.terminals.size();
+            rt.crateCount = rt.info.crates.size();
+            rt.fridgeCount = rt.info.fridges.size();
+            rt.incineratorCount = rt.info.incinerators.size();
+            rt.cableCount = rt.info.cables.size();
+            rt.wirelessStationCount = rt.info.wirelessStations.size();
+            return rt;
+        }
+        if (target instanceof String netId && !netId.isEmpty()) {
+            rt.networkId = netId;
+            NetworkVaultManager.NetworkSnapshot snap = VAULTS.getSnapshot(netId);
+            if (snap == null) {
+                rt.wirelessError = "NOT_FOUND";
+                return rt;
+            }
+            IsoCell cell = (IsoWorld.instance != null) ? IsoWorld.instance.getCell() : null;
+            IsoGridSquare sq = (cell != null) ? cell.getGridSquare(snap.tx, snap.ty, snap.tz) : null;
+            if (sq != null) {
+                IsoObject foundTerminal = null;
+                List<IsoObject> objs = sq.getObjects();
+                if (objs != null) {
+                    for (int i = 0; i < objs.size(); i++) {
+                        IsoObject cand = objs.get(i);
+                        if (DeviceSpriteRegistry.TYPE_TERMINAL.equals(NetworkTopology.getDeviceType(cand))
+                                && netId.equals(NetworkTopology.getNetworkId(cand))) {
+                            foundTerminal = cand;
+                            break;
+                        }
+                    }
+                }
+                if (foundTerminal == null) {
+                    rt.wirelessError = "TERMINAL_MISSING";
+                    return rt;
+                }
+                rt.terminalObj = foundTerminal;
+                rt.info = NetworkTopology.scanFromSquare(sq, VAULTS);
+                rt.valid = true;
+                rt.remoteUnloaded = false;
+                rt.terminalCount = rt.info.terminals.size();
+                rt.crateCount = rt.info.crates.size();
+                rt.fridgeCount = rt.info.fridges.size();
+                rt.incineratorCount = rt.info.incinerators.size();
+                rt.cableCount = rt.info.cables.size();
+                rt.wirelessStationCount = rt.info.wirelessStations.size();
+                return rt;
+            }
+
+            // Home chunk is unloaded: synthesize live power and snapshot topology
+            NetworkTopology.TopologyInfo info = new NetworkTopology.TopologyInfo();
+            info.hostNetworkId = netId;
+            info.conflict = snap.conflict;
+            boolean hasExternalPower = !SN2SandboxConfig.isPowerRequired()
+                    || NetworkTopology.isGridPowerActive()
+                    || (snap.lastPowered && snap.hadGeneratorPower);
+            info.backupBatteryCharge = snap.backupBatteryCharge;
+            info.backupBatteryCapMult = snap.backupBatteryCapMult;
+            info.backupBatteryName = snap.backupBatteryName;
+            info.hasBackupBattery = !snap.backupBatteryName.isEmpty() && snap.backupBatteryCharge > 0.0001;
+            info.powered = hasExternalPower || snap.backupBatteryCharge > 0.0001;
+            info.usingBackupBattery = (!hasExternalPower) && (snap.backupBatteryCharge > 0.0001);
+            info.hasWirelessStation = snap.hasWirelessStation;
+            info.normalMaxWeight = snap.crateCount * SN2SandboxConfig.getCrateCapacity();
+            info.fridgeMaxWeight = snap.fridgeCount * SN2SandboxConfig.getFridgeCapacity();
+            info.hasIncinerator = snap.hasIncinerator;
+            info.hasWorkbench = snap.hasWorkbench;
+            info.workbenchCount = snap.workbenchCount;
+
+            rt.info = info;
+            rt.valid = true;
+            rt.remoteUnloaded = true;
+            rt.terminalCount = 1;
+            rt.crateCount = snap.crateCount;
+            rt.fridgeCount = snap.fridgeCount;
+            rt.incineratorCount = snap.incineratorCount;
+            rt.cableCount = snap.cableCount;
+            rt.wirelessStationCount = snap.wirelessStationCount;
+            return rt;
+        }
+        return rt;
+    }
+
+    public static KahluaTable bindWirelessTerminal(IsoObject terminalObj, InventoryItem wirelessItem) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || terminalObj.getSquare() == null) {
-            res.rawset("valid", false);
+        if (terminalObj == null || terminalObj.getSquare() == null || wirelessItem == null) {
+            res.rawset("ok", false);
             return res;
         }
+        IsoGridSquare sq = terminalObj.getSquare();
         String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = NetworkTopology.scanFromSquare(sq, VAULTS);
+
+        KahluaTable md = wirelessItem.getModData();
+        if (md != null) {
+            md.rawset("sn2NetworkId", netId);
+            md.rawset("sn2BoundX", (double) sq.getX());
+            md.rawset("sn2BoundY", (double) sq.getY());
+            md.rawset("sn2BoundZ", (double) sq.getZ());
+        }
+        VAULTS.updateSnapshot(netId, info);
+        save();
+
+        res.rawset("ok", true);
+        res.rawset("networkId", netId);
+        res.rawset("hasWirelessStation", info.hasWirelessStation);
+        res.rawset("powered", info.powered);
+        res.rawset("conflict", info.conflict);
+        res.rawset("x", (double) sq.getX());
+        res.rawset("y", (double) sq.getY());
+        res.rawset("z", (double) sq.getZ());
+        return res;
+    }
+
+    public static double getWirelessBatteryLevel(InventoryItem item) {
+        if (item instanceof DrainableComboItem d) {
+            return Math.max(0.0f, Math.min(1.0f, d.getCurrentUsesFloat()));
+        }
+        return 0.0;
+    }
+
+    public static KahluaTable drainWirelessBattery(InventoryItem item, double weightKg) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (!(item instanceof DrainableComboItem d)) {
+            res.rawset("ok", false);
+            res.rawset("remaining", 0.0);
+            res.rawset("drained", 0.0);
+            return res;
+        }
+        float cur = Math.max(0.0f, Math.min(1.0f, d.getCurrentUsesFloat()));
+        double perKg = SN2SandboxConfig.getWirelessBatteryDrainPerKg();
+        double delta = Math.max(0.0, weightKg) * perKg;
+        float next = (float) Math.max(0.0, cur - delta);
+        d.setCurrentUsesFloat(next);
+        res.rawset("ok", true);
+        res.rawset("remaining", (double) next);
+        res.rawset("drained", (double) (cur - next));
+        return res;
+    }
+
+    private static boolean isSmallDisposableBattery(String batType) {
+        return "Base.Battery".equals(batType);
+    }
+
+    public static double getSupportedTerminalBatteryMultiplier(InventoryItem item) {
+        if (!(item instanceof DrainableComboItem)) {
+            return 0.0;
+        }
+        String ft = item.getFullType();
+        if (ft == null || ft.isEmpty()) {
+            return 0.0;
+        }
+        String lower = ft.toLowerCase();
+        if (lower.contains("deepcycle") || lower.contains("deep_cycle")) {
+            return 1.0;
+        }
+        if ("Base.Battery".equals(ft)) {
+            return 1.0;
+        }
+        if (ft.startsWith("Base.CarBattery") || lower.contains("carbattery")) {
+            return 1.0;
+        }
+        try {
+            if (item.hasTag(zombie.scripting.objects.ItemTag.get(zombie.scripting.objects.ResourceLocation.of("base:carbattery")))) {
+                return 1.0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0.0;
+    }
+
+    public static KahluaTable installTerminalBattery(IsoObject terminalObj, InventoryItem batteryItem) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null || terminalObj.getSquare() == null || !(batteryItem instanceof DrainableComboItem d)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        double mult = getSupportedTerminalBatteryMultiplier(batteryItem);
+        if (mult <= 0.0) {
+            res.rawset("ok", false);
+            res.rawset("reason", "UNSUPPORTED");
+            return res;
+        }
+        float charge = Math.max(0.0f, Math.min(1.0f, d.getCurrentUsesFloat()));
+        if (charge <= 0.0001f) {
+            res.rawset("ok", false);
+            res.rawset("reason", "EMPTY");
+            return res;
+        }
+        if (!NetworkTopology.getBackupBatteryType(terminalObj).isEmpty()) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ALREADY_INSTALLED");
+            return res;
+        }
+
+        String batType = batteryItem.getFullType();
+        String batName = batteryItem.getDisplayName() != null ? batteryItem.getDisplayName() : batType;
+        KahluaTable md = terminalObj.getModData();
+        if (md != null) {
+            md.rawset("sn2BackupBatType", batType);
+            md.rawset("sn2BackupBatName", batName);
+            md.rawset("sn2BackupBatCharge", (double) charge);
+            md.rawset("sn2BackupBatCapMult", mult);
+        }
+
+        ItemContainer src = batteryItem.getContainer();
+        if (src != null) {
+            src.Remove(batteryItem);
+            src.setDrawDirty(true);
+        }
+
+        NetworkTopology.refreshNeighborhood(terminalObj.getSquare(), VAULTS);
+        save();
+
+        res.rawset("ok", true);
+        res.rawset("name", batName);
+        res.rawset("charge", (double) charge);
+        res.rawset("capMult", mult);
+        return res;
+    }
+
+    public static KahluaTable removeTerminalBattery(IsoObject terminalObj, ItemContainer targetContainer) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (terminalObj == null || targetContainer == null || !terminalObj.hasModData() || terminalObj.getModData() == null) {
+            res.rawset("ok", false);
+            return res;
+        }
+        KahluaTable md = terminalObj.getModData();
+        Object rawType = md.rawget("sn2BackupBatType");
+        if (!(rawType instanceof String batType) || batType.isEmpty()) {
+            res.rawset("ok", false);
+            return res;
+        }
+        double charge = NetworkTopology.getBackupBatteryCharge(terminalObj);
+        String batName = NetworkTopology.getBackupBatteryName(terminalObj);
+
+        if (!(isSmallDisposableBattery(batType) && charge <= 0.0001)) {
+            InventoryItem restored = InventoryItemFactory.CreateItem(batType);
+            if (restored instanceof DrainableComboItem d) {
+                d.setCurrentUsesFloat((float) Math.max(0.0, Math.min(1.0, charge)));
+            }
+            if (restored != null) {
+                targetContainer.AddItem(restored);
+                targetContainer.setDrawDirty(true);
+            }
+        }
+
+        md.rawset("sn2BackupBatType", null);
+        md.rawset("sn2BackupBatName", null);
+        md.rawset("sn2BackupBatCharge", null);
+        md.rawset("sn2BackupBatCapMult", null);
+
+        if (terminalObj.getSquare() != null) {
+            NetworkTopology.refreshNeighborhood(terminalObj.getSquare(), VAULTS);
+        }
+        save();
+
+        res.rawset("ok", true);
+        res.rawset("name", batName);
+        res.rawset("charge", charge);
+        return res;
+    }
+
+    public static KahluaTable drainTerminalBackupBattery(Object target, double weightKg) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || !rt.info.usingBackupBattery) {
+            res.rawset("drained", 0.0);
+            res.rawset("remaining", rt.valid ? rt.info.backupBatteryCharge : 0.0);
+            res.rawset("depleted", false);
+            return res;
+        }
+        double perKg = SN2SandboxConfig.getWirelessBatteryDrainPerKg();
+        double delta = Math.max(0.0, weightKg) * perKg;
+        double cur = rt.info.backupBatteryCharge;
+        double next = Math.max(0.0, cur - delta);
+        boolean depleted = (next <= 0.0001);
+
+        if (rt.terminalObj != null && rt.terminalObj.getModData() != null) {
+            KahluaTable md = rt.terminalObj.getModData();
+            String batType = NetworkTopology.getBackupBatteryType(rt.terminalObj);
+            if (depleted) {
+                next = 0.0;
+                if (isSmallDisposableBattery(batType)) {
+                    md.rawset("sn2BackupBatType", null);
+                    md.rawset("sn2BackupBatName", null);
+                    md.rawset("sn2BackupBatCharge", null);
+                    md.rawset("sn2BackupBatCapMult", null);
+                } else {
+                    md.rawset("sn2BackupBatCharge", 0.0);
+                }
+            } else {
+                md.rawset("sn2BackupBatCharge", next);
+            }
+            if (rt.terminalObj.getSquare() != null) {
+                NetworkTopology.scanFromSquare(rt.terminalObj.getSquare(), VAULTS);
+                if (depleted) {
+                    NetworkTopology.refreshComponentVisuals(rt.terminalObj.getSquare(), VAULTS);
+                }
+            }
+        } else {
+            next = VAULTS.drainSnapshotBackupBattery(rt.networkId, weightKg);
+            depleted = (next <= 0.0001);
+        }
+        save();
+
+        res.rawset("drained", cur - next);
+        res.rawset("remaining", next);
+        res.rawset("depleted", depleted);
+        return res;
+    }
+
+    public static KahluaTable inspectTerminalState(Object target) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
+            res.rawset("valid", false);
+            res.rawset("wirelessError", rt.wirelessError);
+            return res;
+        }
+        String netId = rt.networkId;
+        NetworkTopology.TopologyInfo info = rt.info;
         StorageVault vault = VAULTS.getIfPresent(netId);
 
         double normalCur = vault != null ? vault.getNormalCurrentWeight() : 0.0;
@@ -286,13 +621,23 @@ public class StorageNetworkAPI {
         res.rawset("networkId", netId);
         res.rawset("powered", info.powered);
         res.rawset("conflict", info.conflict);
-        res.rawset("terminalCount", (double) info.terminals.size());
+        res.rawset("terminalCount", (double) rt.terminalCount);
         res.rawset("overloaded", overloaded);
-        res.rawset("crateCount", (double) info.crates.size());
-        res.rawset("fridgeCount", (double) info.fridges.size());
-        res.rawset("incineratorCount", (double) info.incinerators.size());
+        res.rawset("crateCount", (double) rt.crateCount);
+        res.rawset("fridgeCount", (double) rt.fridgeCount);
+        res.rawset("incineratorCount", (double) rt.incineratorCount);
         res.rawset("workbenchCount", (double) info.workbenchCount);
-        res.rawset("cableCount", (double) info.cables.size());
+        res.rawset("cableCount", (double) rt.cableCount);
+        res.rawset("wirelessStationCount", (double) rt.wirelessStationCount);
+        res.rawset("hasWirelessStation", info.hasWirelessStation);
+        res.rawset("remoteUnloaded", rt.remoteUnloaded);
+        res.rawset("wirelessError", rt.wirelessError);
+        res.rawset("usingBackupBattery", info.usingBackupBattery);
+        res.rawset("hasBackupBattery", info.hasBackupBattery);
+        res.rawset("backupBatteryCharge", info.backupBatteryCharge);
+        res.rawset("backupBatteryCapMult", info.backupBatteryCapMult);
+        res.rawset("backupBatteryName", info.backupBatteryName);
+        res.rawset("backupBatteryType", info.backupBatteryType);
         res.rawset("normalCurrentWeight", round2(normalCur));
         res.rawset("normalMaxWeight", round2(info.normalMaxWeight));
         res.rawset("fridgeCurrentWeight", round2(fridgeCur));
@@ -304,14 +649,15 @@ public class StorageNetworkAPI {
         return res;
     }
 
-    public static KahluaTable canDepositItem(IsoObject terminalObj, String zoneName, InventoryItem item) {
+    public static KahluaTable canDepositItem(Object target, String zoneName, InventoryItem item) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || item == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || item == null) {
             res.rawset("ok", false);
-            res.rawset("reason", "NULL");
+            res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
             return res;
         }
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict) {
             res.rawset("ok", false);
             res.rawset("reason", "CONFLICT");
@@ -325,8 +671,7 @@ public class StorageNetworkAPI {
 
         int zoneId = StorageVault.parseZone(zoneName);
         double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
         StorageVault.DepositOutcome out = vault.canDeposit(zoneId, item, maxW);
 
         res.rawset("ok", out.ok);
@@ -341,16 +686,17 @@ public class StorageNetworkAPI {
      * Deposits a single item into the specified zone ("NORMAL" or "FRIDGE") of the terminal's network.
      */
     public static KahluaTable depositItem(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter player,
             ItemContainer container,
             InventoryItem item,
             String zoneName
     ) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || container == null || item == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || container == null || item == null) {
             res.rawset("ok", false);
-            res.rawset("reason", "NULL");
+            res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
             return res;
         }
         if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
@@ -359,7 +705,7 @@ public class StorageNetworkAPI {
             return res;
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict) {
             res.rawset("ok", false);
             res.rawset("reason", "CONFLICT");
@@ -373,8 +719,7 @@ public class StorageNetworkAPI {
 
         int zoneId = StorageVault.parseZone(zoneName);
         double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
 
         try {
             StorageVault.DepositOutcome out = vault.deposit(zoneId, item, maxW);
@@ -402,14 +747,15 @@ public class StorageNetworkAPI {
      * Leaves the item untouched in inventory/world if the vault cannot accept it.
      */
     public static KahluaTable depositCraftOutput(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter player,
             InventoryItem item
     ) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || item == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || item == null) {
             res.rawset("ok", false);
-            res.rawset("reason", "NULL");
+            res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
             return res;
         }
         if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
@@ -418,7 +764,7 @@ public class StorageNetworkAPI {
             return res;
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict) {
             res.rawset("ok", false);
             res.rawset("reason", "CONFLICT");
@@ -430,8 +776,7 @@ public class StorageNetworkAPI {
             return res;
         }
 
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
 
         boolean isPerishableFood = (item instanceof Food f) && (f.getOffAgeMax() < 1000000);
         int targetZone = StorageVault.ZONE_NORMAL;
@@ -469,6 +814,7 @@ public class StorageNetworkAPI {
 
             res.rawset("ok", out.ok);
             res.rawset("reason", out.reason);
+            res.rawset("itemWeight", round2(out.itemWeight));
             res.rawset("zone", targetZone == StorageVault.ZONE_FRIDGE ? "FRIDGE" : "NORMAL");
             return res;
         } catch (IOException e) {
@@ -484,15 +830,16 @@ public class StorageNetworkAPI {
      * ("NORMAL" or "FRIDGE"). Removes from hands if still equipped by the crafting action.
      */
     public static KahluaTable returnCraftToolToZone(
-            IsoObject terminalObj,
+            Object target,
             IsoGameCharacter player,
             InventoryItem item,
             String preferredZoneName
     ) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || item == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || item == null) {
             res.rawset("ok", false);
-            res.rawset("reason", "NULL");
+            res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
             return res;
         }
         if (player != null) {
@@ -504,7 +851,7 @@ public class StorageNetworkAPI {
             }
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict) {
             res.rawset("ok", false);
             res.rawset("reason", "CONFLICT");
@@ -516,8 +863,7 @@ public class StorageNetworkAPI {
             return res;
         }
 
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
         int targetZone = StorageVault.parseZone(preferredZoneName);
         double maxW = (targetZone == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
 
@@ -549,14 +895,14 @@ public class StorageNetworkAPI {
         }
     }
 
-    public static KahluaTable getWithdrawEntryInfo(IsoObject terminalObj, String zoneName, String bucketKey) {
+    public static KahluaTable getWithdrawEntryInfo(Object target, String zoneName, String bucketKey) {
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null || bucketKey == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || bucketKey == null) {
             res.rawset("exists", false);
             return res;
         }
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getIfPresent(netId);
+        StorageVault vault = VAULTS.getIfPresent(rt.networkId);
         if (vault == null) {
             res.rawset("exists", false);
             return res;
@@ -576,7 +922,7 @@ public class StorageNetworkAPI {
     }
 
     public static KahluaTable withdraw(
-            IsoObject terminalObj,
+            Object target,
             String zoneName,
             String bucketKey,
             int count,
@@ -584,13 +930,15 @@ public class StorageNetworkAPI {
     ) {
         long startNs = System.nanoTime();
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
             res.rawset("withdrawn", 0.0);
             res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", !rt.wirelessError.isEmpty() ? rt.wirelessError : "INVALID");
             return res;
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict || !info.powered) {
             res.rawset("withdrawn", 0.0);
             res.rawset("remaining", 0.0);
@@ -599,9 +947,10 @@ public class StorageNetworkAPI {
         }
 
         int zoneId = StorageVault.parseZone(zoneName);
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
-        boolean coolingActive = !info.fridges.isEmpty();
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
+        StorageEntry entryMeta = vault.getEntrySnapshotInfo(zoneId, bucketKey);
+        double unitW = (entryMeta != null) ? entryMeta.unitWeight : 0.0;
 
         int withdrawn = vault.withdraw(zoneId, bucketKey, count, targetContainer, coolingActive);
         if (withdrawn > 0) {
@@ -611,6 +960,7 @@ public class StorageNetworkAPI {
         double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
 
         res.rawset("withdrawn", (double) withdrawn);
+        res.rawset("withdrawnWeight", round2(unitW * withdrawn));
         res.rawset("remaining", (double) vault.getEntryCount(zoneId, bucketKey));
         res.rawset("currentWeight", round2(vault.getCurrentWeight(zoneId)));
         res.rawset("maxWeight", round2(maxW));
@@ -620,7 +970,7 @@ public class StorageNetworkAPI {
     }
 
     public static KahluaTable withdrawReturningItems(
-            IsoObject terminalObj,
+            Object target,
             String zoneName,
             String bucketKey,
             int count,
@@ -630,13 +980,15 @@ public class StorageNetworkAPI {
         KahluaTable res = LuaManager.platform.newTable();
         KahluaTable itemsTable = LuaManager.platform.newTable();
         res.rawset("items", itemsTable);
-        if (terminalObj == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
             res.rawset("withdrawn", 0.0);
             res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", !rt.wirelessError.isEmpty() ? rt.wirelessError : "INVALID");
             return res;
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict || !info.powered) {
             res.rawset("withdrawn", 0.0);
             res.rawset("remaining", 0.0);
@@ -645,9 +997,10 @@ public class StorageNetworkAPI {
         }
 
         int zoneId = StorageVault.parseZone(zoneName);
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
-        boolean coolingActive = !info.fridges.isEmpty();
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
+        StorageEntry entryMeta = vault.getEntrySnapshotInfo(zoneId, bucketKey);
+        double unitW = (entryMeta != null) ? entryMeta.unitWeight : 0.0;
 
         List<InventoryItem> list = vault.withdrawItems(zoneId, bucketKey, count, targetContainer, coolingActive);
         if (!list.isEmpty()) {
@@ -661,6 +1014,7 @@ public class StorageNetworkAPI {
         double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
 
         res.rawset("withdrawn", (double) list.size());
+        res.rawset("withdrawnWeight", round2(unitW * list.size()));
         res.rawset("remaining", (double) vault.getEntryCount(zoneId, bucketKey));
         res.rawset("currentWeight", round2(vault.getCurrentWeight(zoneId)));
         res.rawset("maxWeight", round2(maxW));
@@ -669,16 +1023,17 @@ public class StorageNetworkAPI {
         return res;
     }
 
-    public static KahluaTable deleteItems(IsoObject terminalObj, String zoneName, String bucketKey, int count) {
+    public static KahluaTable deleteItems(Object target, String zoneName, String bucketKey, int count) {
         long startNs = System.nanoTime();
         KahluaTable res = LuaManager.platform.newTable();
-        if (terminalObj == null) {
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
             res.rawset("deleted", 0.0);
             res.rawset("remaining", 0.0);
             return res;
         }
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
+        NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict || !info.powered || !info.hasIncinerator) {
             res.rawset("deleted", 0.0);
             res.rawset("remaining", 0.0);
@@ -686,12 +1041,13 @@ public class StorageNetworkAPI {
         }
 
         int zoneId = StorageVault.parseZone(zoneName);
-        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        StorageVault vault = VAULTS.getOrCreate(netId);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
         int deleted = vault.deleteItems(zoneId, bucketKey, count, info.hasIncinerator);
         if (deleted > 0) {
             save();
-            NetworkTopology.refreshComponentVisuals(terminalObj.getSquare(), VAULTS);
+            if (rt.terminalObj != null && rt.terminalObj.getSquare() != null) {
+                NetworkTopology.refreshComponentVisuals(rt.terminalObj.getSquare(), VAULTS);
+            }
         }
         double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
         double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
@@ -704,8 +1060,8 @@ public class StorageNetworkAPI {
         return res;
     }
 
-    public static KahluaTable getNetworkStatus(IsoObject terminalObj) {
-        KahluaTable res = inspectTerminalState(terminalObj);
+    public static KahluaTable getNetworkStatus(Object target) {
+        KahluaTable res = inspectTerminalState(target);
         res.rawset("crateCapacityEach", SN2SandboxConfig.getCrateCapacity());
         res.rawset("fridgeCapacityEach", SN2SandboxConfig.getFridgeCapacity());
         res.rawset("maxWorkbenches", (double) SN2SandboxConfig.getMaxWorkbenches());
@@ -714,13 +1070,15 @@ public class StorageNetworkAPI {
         res.rawset("requirePower", SN2SandboxConfig.isPowerRequired());
         res.rawset("terminalInteractRange", SN2SandboxConfig.getTerminalInteractRange());
         res.rawset("transferTimePercent", (double) SN2SandboxConfig.getTransferTimePercent());
+        res.rawset("wirelessEnabled", SN2SandboxConfig.isWirelessEnabled());
+        res.rawset("wirelessBatteryDrainPerKg", SN2SandboxConfig.getWirelessBatteryDrainPerKg());
         res.rawset("fridgeFactor", (double) ItemClassifier.getSandboxFridgeFactor());
         res.rawset("foodRotSpeed", (double) ItemClassifier.getSandboxFoodRotSpeed());
         return res;
     }
 
     public static KahluaTable query(
-            IsoObject terminalObj,
+            Object target,
             String zoneName,
             String searchText,
             String categoryFilter,
@@ -732,8 +1090,9 @@ public class StorageNetworkAPI {
         long startNs = System.nanoTime();
         int zoneId = StorageVault.parseZone(zoneName);
 
-        NetworkTopology.TopologyInfo info = scanTerminal(terminalObj);
-        String netId = (terminalObj != null) ? NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS) : "";
+        ResolvedTarget rt = resolveTarget(target);
+        NetworkTopology.TopologyInfo info = rt.info;
+        String netId = rt.networkId;
         StorageVault vault = (!netId.isEmpty()) ? VAULTS.getOrCreate(netId) : new StorageVault();
 
         StorageVault.QueryResult qr = vault.query(
@@ -752,17 +1111,28 @@ public class StorageNetworkAPI {
         boolean overloaded = !info.conflict && vault.isOverloaded(info.normalMaxWeight, info.fridgeMaxWeight);
 
         KahluaTable root = LuaManager.platform.newTable();
+        root.rawset("valid", rt.valid);
         root.rawset("zone", zoneId == StorageVault.ZONE_FRIDGE ? "FRIDGE" : "NORMAL");
         root.rawset("networkId", netId);
         root.rawset("powered", info.powered);
         root.rawset("conflict", info.conflict);
         root.rawset("overloaded", overloaded);
-        root.rawset("crateCount", (double) info.crates.size());
-        root.rawset("fridgeCount", (double) info.fridges.size());
-        root.rawset("incineratorCount", (double) info.incinerators.size());
+        root.rawset("crateCount", (double) rt.crateCount);
+        root.rawset("fridgeCount", (double) rt.fridgeCount);
+        root.rawset("incineratorCount", (double) rt.incineratorCount);
         root.rawset("workbenchCount", (double) info.workbenchCount);
         root.rawset("hasWorkbench", info.hasWorkbench);
-        root.rawset("cableCount", (double) info.cables.size());
+        root.rawset("cableCount", (double) rt.cableCount);
+        root.rawset("wirelessStationCount", (double) rt.wirelessStationCount);
+        root.rawset("hasWirelessStation", info.hasWirelessStation);
+        root.rawset("remoteUnloaded", rt.remoteUnloaded);
+        root.rawset("wirelessError", rt.wirelessError);
+        root.rawset("usingBackupBattery", info.usingBackupBattery);
+        root.rawset("hasBackupBattery", info.hasBackupBattery);
+        root.rawset("backupBatteryCharge", info.backupBatteryCharge);
+        root.rawset("backupBatteryCapMult", info.backupBatteryCapMult);
+        root.rawset("backupBatteryName", info.backupBatteryName);
+        root.rawset("backupBatteryType", info.backupBatteryType);
 
         root.rawset("totalMatched", (double) qr.totalMatched);
         root.rawset("totalTypes", (double) qr.totalTypes);

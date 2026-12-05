@@ -97,7 +97,7 @@ function SN2UpgradeWindow:createChildren()
     self.topoHeaderY = y
     y = y + fontH + 6
 
-    local listH = (fontH + 6) * 6 + 14
+    local listH = (fontH + 6) * 8 + 14
     self.topoList = SN2TopoListPanel:new(pad, y, self.width - pad * 2, listH, self)
     self.topoList:initialise()
     self:addChild(self.topoList)
@@ -129,11 +129,15 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
         self.summaryHealth = uText("UI_SN2_NetHealthOnline", netId)
         self.healthColor = { r = 0.35, g = 0.98, b = 0.55 }
     end
+    if st.remoteUnloaded then
+        self.summaryHealth = self.summaryHealth .. " " .. uText("UI_SN2_WirelessCachedTag")
+    end
 
     local crates = math.floor(st.crateCount or 0)
     local fridges = math.floor(st.fridgeCount or 0)
     local incins = math.floor(st.incineratorCount or 0)
     local benches = math.floor(st.workbenchCount or 0)
+    local wirelessStations = math.floor(st.wirelessStationCount or 0)
     local maxBenches = math.floor(st.maxWorkbenches or (SN2_GetMaxWorkbenches and SN2_GetMaxWorkbenches()) or 1)
     local perBenchPct = math.floor(st.workbenchEfficiencyPercent or (SN2_GetWorkbenchEffPercent and SN2_GetWorkbenchEffPercent()) or 50)
     local effBenches = math.min(maxBenches, math.max(0, benches))
@@ -147,8 +151,18 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
         { text = uText("UI_SN2_NetRowFridge", fridges, string.format("%.1f", st.fridgeMaxWeight or 0)), r = 0.65, g = 0.90, b = 1.0 },
         { text = uText("UI_SN2_NetRowIncin", incins), r = 0.98, g = 0.78, b = 0.68 },
         { text = uText("UI_SN2_NetRowWorkbench", benches, tostring(assistPct) .. "%", tostring(delegatePct) .. "%"), r = 0.48, g = 0.96, b = 0.66 },
+        { text = uText("UI_SN2_NetRowWirelessStation", wirelessStations), r = 0.44, g = 0.88, b = 1.0 },
         { text = uText("UI_SN2_NetRowCable", cables), r = 0.82, g = 0.84, b = 0.90 },
     }
+    if st.hasBackupBattery then
+        local bPct = math.floor((st.backupBatteryCharge or 0) * 100 + 0.5)
+        local bName = (st.backupBatteryName and st.backupBatteryName ~= "") and st.backupBatteryName or uText("UI_SN2_TermBatteryFallbackName")
+        local bState = st.usingBackupBattery and uText("UI_SN2_TermBatteryStateActive") or uText("UI_SN2_TermBatteryStateStandby")
+        table.insert(self.topoLines, {
+            text = uText("UI_SN2_NetRowBackupBattery", bName, tostring(bPct) .. "%", bState),
+            r = 1.0, g = 0.86, b = 0.36
+        })
+    end
 
     local maxLineW = math.max(measureW(self.summaryHealth), measureW(uText("UI_SN2_NetDevicesHeader")))
     for _, line in ipairs(self.topoLines) do

@@ -107,6 +107,26 @@ def _build_device_tileset_spec() -> list[tuple[int, str, list[tuple[str, str]]] 
         ],
     )
 
+    slots[5] = (
+        5,
+        "sn2_wireless_base.png",
+        [
+            ("BlocksPlacement", ""),
+            ("CanScrap", ""),
+            ("CustomItem", "StorageNetwork2.SmartWirelessStation"),
+            ("CustomName", "Smart Wireless Station"),
+            ("GroupName", "SN2"),
+            ("IsMoveAble", ""),
+            ("Material", "Electric"),
+            ("Material2", "MetalPlates"),
+            ("MoveType", "Object"),
+            ("PickUpLevel", "0"),
+            ("PickUpWeight", "150"),
+            ("ScrapSize", "Large"),
+            ("solidtrans", ""),
+        ],
+    )
+
     for mask in range(16):
         slots[16 + mask] = (
             16 + mask,
@@ -139,6 +159,7 @@ def _build_led_tileset_spec() -> list[tuple[int, str, list[tuple[str, str]]] | N
         slots[12 + idx] = (12 + idx, f"sn2_incin_{d}_led.png", [])
 
     slots[4] = (4, "sn2_crate_led.png", [])
+    slots[5] = (5, "sn2_wireless_led.png", [])
 
     for mask in range(16):
         slots[16 + mask] = (
@@ -389,6 +410,7 @@ def verify_outputs(pack_path: Path, tiles_path: Path, assign_path: Path, expecte
     assert total_parsed == expected_entries
     assert off == len(pdata), "Trailing bytes mismatch in .pack"
     assert "sn2_devices_01_0" in seen_names and "sn2_led_01_4" in seen_names
+    assert "sn2_devices_01_5" in seen_names and "sn2_led_01_5" in seen_names
     assert "sn2_bench_01_0" in seen_names and "sn2_bench_01_31" in seen_names
     assert "sn2_bench_led_01_0" in seen_names and "sn2_bench_led_01_7" in seen_names
 
@@ -423,7 +445,7 @@ def verify_outputs(pack_path: Path, tiles_path: Path, assign_path: Path, expecte
             props_by_tile[f"{sname}_{tid}"] = tile_props
     assert toff == len(tdata), "Trailing bytes mismatch in .tiles"
     assert props_by_tile["sn2_devices_01_4"].get("IsStackable") == ""
-    solid_slots = (0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15)
+    solid_slots = (0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15)
     for sid in solid_slots:
         tprops = props_by_tile[f"sn2_devices_01_{sid}"]
         assert tprops.get("solidtrans") == "", f"slot {sid} missing solidtrans"

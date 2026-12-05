@@ -64,10 +64,20 @@ Pure Lua storage mods in Project Zomboid struggle with large item counts due to 
   - **Compact Network Topology Status Window**: Clean per-network device summary and capacity readout
   - **Debug Placement Submenu**: World right-click `[SN2 Debug] Storage Network Devices` submenu for spawning test items, placing, rotating, and removing devices
 
+- **v0.6.0 — Integrated Terminal Crafting, 2×1 Smart Workbench & Sandbox Options**
+  - **Embedded Terminal Crafting Panel**: Resizable split-pane crafting UI integrated inside the Terminal window, querying recipes across player inventory, nearby containers, and both Normal/Fridge network zones with category filter, favorites, alternative tool/ingredient picker, and timed material staging/return
+  - **2×1 Smart Workbench (`WORKBENCH`)**: Rotatable 2-tile workbench with working spark animation, local light source, **Assist Mode** (player-driven speed boost) and **Delegated Mode** (autonomous background production), plus dedicated sandbox options (`RequirePower`, `TerminalInteractRange`, `TransferTimePercent`, `CrateCapacity`, `FridgeCapacity`, `MaxWorkbenches`, `WorkbenchEfficiencyPercent`, `DelegatedGrantXp`) and `-debug`-gated debug menu
+
+- **v0.7.0 — Smart Wireless Station, Personal Wireless Terminal, Backup Battery Power & Click-to-Open**
+  - **Smart Wireless Station (`WIRELESS_STATION`) & Smart Personal Wireless Terminal (`SmartWirelessTerminal`)**: Realistic 1993 retro-industrial base station (Build Menu → Electrical) and handheld communicator (Craft Menu → Electrical, uses vanilla `Base.Battery`, supports belt attachment & hotbar hotkey toggle, inventory right-click & double-click open)
+  - **Map-Wide Remote Access Across Unloaded Chunks (Save Format v7)**: Persists per-network topology snapshots (`tx, ty, tz`, connected devices, power/generator state, backup battery) so bound wireless terminals operate seamlessly anywhere on the map with `[Remote Cached]` status when home chunks are unloaded, plus sandbox options `EnableWirelessTerminal` and `WirelessBatteryDrainPerKg`
+  - **Physical Terminal Backup Battery Power**: Main Storage Terminals accept `Base.Battery`, Car Batteries, or Deep-Cycle Batteries via right-click for emergency weight-based power (empty small batteries auto-consume; empty car/deep-cycle batteries remain removable for recharging)
+  - **Left-Click Open & Screen-Space Picking**: Left-clicking anywhere on a placed Storage Terminal (drive bays, keyboard ledge, or CRT screen) opens it directly like vanilla stations, with screen-space isometric hit-testing across adjacent overlapping tiles
+
 ### Planned Next (后续计划)
 
 - **Washer & Dryer Module (自动洗涤与烘干模块)**: Networked laundry device to clean blood, dirt, and wetness from stored clothing
-- **Optional Future Extensions**: Power consumption / generator load, vertical shaft / wireless bridge, crafting table integration, multiplayer sync
+- **Optional Future Extensions**: Power consumption / generator load, multiplayer sync
 
 ---
 

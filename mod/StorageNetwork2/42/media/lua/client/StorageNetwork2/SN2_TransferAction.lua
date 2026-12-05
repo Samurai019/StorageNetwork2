@@ -43,6 +43,23 @@ function SN2_IsDelegatedGrantXp()
     return SN2_GetSandboxBool("DelegatedGrantXp", false)
 end
 
+function SN2_IsWirelessEnabled()
+    return SN2_GetSandboxBool("EnableWirelessTerminal", true)
+end
+
+function SN2_GetWirelessBatteryDrainPerKg()
+    return SN2_GetSandboxNumber("WirelessBatteryDrainPerKg", 0.005, 0.0, 0.1)
+end
+
+function SN2_PlayerHasItem(player, item)
+    if not player or not item then return false end
+    local c = item.getContainer and item:getContainer()
+    if not c then return false end
+    local inv = player:getInventory()
+    if c == inv then return true end
+    return c.isInCharacterInventory and c:isInCharacterInventory(player) or false
+end
+
 -- ============================================================================
 -- 1. Network Blue-Light Flicker Controller (Zero idle overhead)
 -- ============================================================================
@@ -162,7 +179,7 @@ function SN2TransferFlicker.resetAll()
 end
 
 function SN2TransferFlicker.acquire(terminalObj, zoneName)
-    if not terminalObj or not StorageNetwork2 then return end
+    if not terminalObj or type(terminalObj) == "string" or not StorageNetwork2 then return end
     local z = zoneName or "NORMAL"
     SN2TransferFlicker.activeTerminals[terminalObj] = z
     ensureFlickerTickHooked()
@@ -170,7 +187,7 @@ function SN2TransferFlicker.acquire(terminalObj, zoneName)
 end
 
 function SN2TransferFlicker.releaseAll(terminalObj)
-    if not terminalObj then return end
+    if not terminalObj or type(terminalObj) == "string" then return end
     SN2TransferFlicker.activeTerminals[terminalObj] = nil
     if SN2TransferFlicker.easterEggTerminals[terminalObj] == true then
         if StorageNetwork2 then
@@ -237,8 +254,27 @@ function SN2_CalcTransferTime(character, unitWeight, fromSubBag)
     return math.max(1, math.floor(t + 0.5))
 end
 
-local function isTerminalValidForTransfer(character, terminalObj)
+local function isTerminalValidForTransfer(character, terminalObj, wirelessItem)
     if not StorageNetwork2 or not character or not terminalObj then return false end
+    if wirelessItem ~= nil or type(terminalObj) == "string" then
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            return false
+        end
+        if wirelessItem ~= nil then
+            if not SN2_PlayerHasItem(character, wirelessItem) then
+                return false
+            end
+            if StorageNetwork2.getWirelessBatteryLevel(wirelessItem) <= 0.0001 then
+                return false
+            end
+        end
+        local st = StorageNetwork2.inspectTerminalState(terminalObj)
+        if not st or not st.valid or not st.powered or st.conflict or not st.hasWirelessStation then
+            return false
+        end
+        return true
+    end
+
     local sq = terminalObj:getSquare()
     if not sq then return false end
 
@@ -280,7 +316,7 @@ end
 SN2DepositAction = ISBaseTimedAction:derive("SN2DepositAction")
 
 function SN2DepositAction:isValid()
-    if not isTerminalValidForTransfer(self.character, self.terminalObj) then
+    if not isTerminalValidForTransfer(self.character, self.terminalObj, self.wirelessItem) then
         return false
     end
     if not self.itemBatch or #self.itemBatch == 0 then
@@ -296,7 +332,7 @@ function SN2DepositAction:isValid()
 end
 
 function SN2DepositAction:waitToStart()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
         return self.character:shouldBeTurning()
     end
@@ -304,7 +340,7 @@ function SN2DepositAction:waitToStart()
 end
 
 function SN2DepositAction:start()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
     end
     self:setActionAnim("Loot")
@@ -314,7 +350,7 @@ function SN2DepositAction:start()
 end
 
 function SN2DepositAction:update()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
     end
     local delta = self:getJobDelta()
@@ -358,6 +394,7 @@ function SN2DepositAction:perform()
     self:stopLoopingSound()
 
     local deposited = 0
+    local depositedWeight = 0.0
     local rejectedOverweight = 0
     local lockedReason = nil
     local lastWeightStr = ""
@@ -369,6 +406,7 @@ function SN2DepositAction:perform()
                 local res = StorageNetwork2.depositItem(self.terminalObj, self.character, c, it, self.zoneName)
                 if res and res.ok then
                     deposited = deposited + 1
+                    depositedWeight = depositedWeight + (tonumber(res.itemWeight) or 0)
                 elseif res and (res.reason == "ZONE_LOCKED" or res.reason == "NO_CRATES" or res.reason == "CONFLICT" or res.reason == "NO_POWER") then
                     lockedReason = res.reason
                     break
@@ -381,8 +419,22 @@ function SN2DepositAction:perform()
         end
     end
 
+    local batteryEmpty = false
+    local termBatteryEmpty = false
     if deposited > 0 then
         StorageNetwork2.save()
+        if depositedWeight > 0 then
+            if self.wirelessItem then
+                local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, depositedWeight)
+                if dRes and (dRes.remaining or 0) <= 0.0001 then
+                    batteryEmpty = true
+                end
+            end
+            local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, depositedWeight)
+            if tBatRes and tBatRes.depleted then
+                termBatteryEmpty = true
+            end
+        end
         if not isServer() then
             self.character:getEmitter():playSound("PutItemInBag")
         end
@@ -392,13 +444,17 @@ function SN2DepositAction:perform()
         end
     end
 
-    if lockedReason or rejectedOverweight > 0 then
+    if lockedReason or rejectedOverweight > 0 or batteryEmpty or termBatteryEmpty then
         cancelPendingSN2Actions(self.character, self.terminalObj, self)
     end
 
     local win = SN2TerminalWindow.instance
     if win and win:getIsVisible() and win.terminalObj == self.terminalObj then
-        if lockedReason == "ZONE_LOCKED" then
+        if batteryEmpty then
+            win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty")
+        elseif termBatteryEmpty then
+            win.statusMessage = getText("UI_SN2_TermBatteryDepleted")
+        elseif lockedReason == "ZONE_LOCKED" then
             win.statusMessage = getText("UI_SN2_DepositFridgeLocked")
         elseif lockedReason == "NO_CRATES" then
             win.statusMessage = getText("UI_SN2_DepositNoCrates")
@@ -416,7 +472,7 @@ function SN2DepositAction:perform()
     ISBaseTimedAction.perform(self)
 end
 
-function SN2DepositAction:new(character, terminalObj, zoneName, itemBatch, maxTime)
+function SN2DepositAction:new(character, terminalObj, zoneName, itemBatch, maxTime, wirelessItem)
     local o = {}
     setmetatable(o, self)
     self.__index = self
@@ -425,6 +481,7 @@ function SN2DepositAction:new(character, terminalObj, zoneName, itemBatch, maxTi
     o.zoneName = zoneName or "NORMAL"
     o.itemBatch = itemBatch or {}
     o.maxTime = maxTime or 30
+    o.wirelessItem = wirelessItem
     o.stopOnWalk = true
     o.stopOnRun = true
     return o
@@ -436,7 +493,7 @@ end
 SN2WithdrawAction = ISBaseTimedAction:derive("SN2WithdrawAction")
 
 function SN2WithdrawAction:isValid()
-    if not isTerminalValidForTransfer(self.character, self.terminalObj) then
+    if not isTerminalValidForTransfer(self.character, self.terminalObj, self.wirelessItem) then
         return false
     end
     local info = StorageNetwork2.getWithdrawEntryInfo(self.terminalObj, self.zoneName, self.bucketKey)
@@ -444,7 +501,7 @@ function SN2WithdrawAction:isValid()
 end
 
 function SN2WithdrawAction:waitToStart()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
         return self.character:shouldBeTurning()
     end
@@ -452,7 +509,7 @@ function SN2WithdrawAction:waitToStart()
 end
 
 function SN2WithdrawAction:start()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
     end
     self:setActionAnim("Loot")
@@ -462,7 +519,7 @@ function SN2WithdrawAction:start()
 end
 
 function SN2WithdrawAction:update()
-    if self.terminalObj then
+    if self.terminalObj and type(self.terminalObj) ~= "string" then
         self.character:faceThisObject(self.terminalObj)
     end
     self.character:setMetabolicTarget(Metabolics.LightWork)
@@ -494,7 +551,21 @@ function SN2WithdrawAction:perform()
     local rem = res and math.floor(res.remaining or 0) or 0
     local ms = res and (res.elapsedMs or 0) or 0
 
+    local batteryEmpty = false
+    local termBatteryEmpty = false
     if w > 0 then
+        if (res.withdrawnWeight or 0) > 0 then
+            if self.wirelessItem then
+                local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, res.withdrawnWeight)
+                if dRes and (dRes.remaining or 0) <= 0.0001 then
+                    batteryEmpty = true
+                end
+            end
+            local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, res.withdrawnWeight)
+            if tBatRes and tBatRes.depleted then
+                termBatteryEmpty = true
+            end
+        end
         if not isServer() then
             self.character:getEmitter():playSound("PutItemInBag")
         end
@@ -504,12 +575,20 @@ function SN2WithdrawAction:perform()
         end
     end
 
+    if batteryEmpty or termBatteryEmpty then
+        cancelPendingSN2Actions(self.character, self.terminalObj, self)
+    end
+
     local win = SN2TerminalWindow.instance
     if win and win:getIsVisible() and win.terminalObj == self.terminalObj then
         if rem <= 0 then
             win.selectedKeys[self.bucketKey] = nil
         end
-        if w > 0 then
+        if batteryEmpty then
+            win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty")
+        elseif termBatteryEmpty then
+            win.statusMessage = getText("UI_SN2_TermBatteryDepleted")
+        elseif w > 0 then
             win.statusMessage = getText("UI_SN2_WithdrawDone", tostring(w), tostring(rem), string.format("%.2f", ms))
         end
         win:refreshData()
@@ -519,7 +598,7 @@ function SN2WithdrawAction:perform()
     ISBaseTimedAction.perform(self)
 end
 
-function SN2WithdrawAction:new(character, terminalObj, zoneName, bucketKey, batchCount, maxTime)
+function SN2WithdrawAction:new(character, terminalObj, zoneName, bucketKey, batchCount, maxTime, wirelessItem)
     local o = {}
     setmetatable(o, self)
     self.__index = self
@@ -529,6 +608,7 @@ function SN2WithdrawAction:new(character, terminalObj, zoneName, bucketKey, batc
     o.bucketKey = bucketKey
     o.batchCount = batchCount or 1
     o.maxTime = maxTime or 30
+    o.wirelessItem = wirelessItem
     o.stopOnWalk = true
     o.stopOnRun = true
     return o
@@ -537,9 +617,23 @@ end
 -- ============================================================================
 -- 5. Queue Builders (Batch up to 20 light items <= 0.1 weight like vanilla)
 -- ============================================================================
-function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
+function SN2_QueueDeposit(player, terminalObj, itemList, zoneName, wirelessItem)
     if not StorageNetwork2 or not player or not terminalObj or not itemList then return 0 end
     local win = SN2TerminalWindow.instance
+    if wirelessItem == nil and win and win.terminalObj == terminalObj then
+        wirelessItem = win.wirelessItem
+    end
+
+    if wirelessItem ~= nil or type(terminalObj) == "string" then
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessDisabled") end
+            return 0
+        end
+        if wirelessItem ~= nil and StorageNetwork2.getWirelessBatteryLevel(wirelessItem) <= 0.0001 then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty") end
+            return 0
+        end
+    end
 
     local st = StorageNetwork2.inspectTerminalState(terminalObj)
     if not st or not st.valid or not st.powered then
@@ -548,6 +642,10 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
     end
     if st.conflict then
         if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
+        return 0
+    end
+    if (wirelessItem ~= nil or type(terminalObj) == "string") and not st.hasWirelessStation then
+        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
         return 0
     end
 
@@ -569,7 +667,7 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
 
     local function flushLightBatch()
         if lightBatch and #lightBatch > 0 then
-            ISTimedActionQueue.add(SN2DepositAction:new(player, terminalObj, zone, lightBatch, lightTime))
+            ISTimedActionQueue.add(SN2DepositAction:new(player, terminalObj, zone, lightBatch, lightTime, wirelessItem))
             actionsQueued = actionsQueued + 1
         end
         lightBatch = nil
@@ -580,7 +678,7 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
     local rejected = 0
 
     for _, it in ipairs(itemList) do
-        if it and not player:isEquipped(it) and not player:isAttachedItem(it) then
+        if it and it ~= wirelessItem and not player:isEquipped(it) and not player:isAttachedItem(it) then
             local c = it:getContainer()
             if c and c:contains(it) then
                 local chk = StorageNetwork2.canDepositItem(terminalObj, zone, it)
@@ -613,7 +711,7 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
                         end
                     else
                         flushLightBatch()
-                        ISTimedActionQueue.add(SN2DepositAction:new(player, terminalObj, zone, { it }, t))
+                        ISTimedActionQueue.add(SN2DepositAction:new(player, terminalObj, zone, { it }, t, wirelessItem))
                         actionsQueued = actionsQueued + 1
                     end
                 end
@@ -632,9 +730,23 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName)
     return actionsQueued
 end
 
-function SN2_QueueWithdraw(player, terminalObj, zoneName, bucketKeys, requestedQtyPerKey)
+function SN2_QueueWithdraw(player, terminalObj, zoneName, bucketKeys, requestedQtyPerKey, wirelessItem)
     if not StorageNetwork2 or not player or not terminalObj or not bucketKeys then return 0 end
     local win = SN2TerminalWindow.instance
+    if wirelessItem == nil and win and win.terminalObj == terminalObj then
+        wirelessItem = win.wirelessItem
+    end
+
+    if wirelessItem ~= nil or type(terminalObj) == "string" then
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessDisabled") end
+            return 0
+        end
+        if wirelessItem ~= nil and StorageNetwork2.getWirelessBatteryLevel(wirelessItem) <= 0.0001 then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty") end
+            return 0
+        end
+    end
 
     local st = StorageNetwork2.inspectTerminalState(terminalObj)
     if not st or not st.valid or not st.powered then
@@ -643,6 +755,10 @@ function SN2_QueueWithdraw(player, terminalObj, zoneName, bucketKeys, requestedQ
     end
     if st.conflict then
         if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
+        return 0
+    end
+    if (wirelessItem ~= nil or type(terminalObj) == "string") and not st.hasWirelessStation then
+        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
         return 0
     end
 
@@ -661,7 +777,7 @@ function SN2_QueueWithdraw(player, terminalObj, zoneName, bucketKeys, requestedQ
             local left = req
             while left > 0 do
                 local take = math.min(left, batchLimit)
-                ISTimedActionQueue.add(SN2WithdrawAction:new(player, terminalObj, zone, key, take, t))
+                ISTimedActionQueue.add(SN2WithdrawAction:new(player, terminalObj, zone, key, take, t, wirelessItem))
                 actionsQueued = actionsQueued + 1
                 left = left - take
             end

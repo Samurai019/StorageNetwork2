@@ -1,0 +1,28 @@
+module Base
+{
+    craftRecipe SN2_MakeSmartWirelessTerminal
+    {
+        timedAction = MakingElectrical,
+        time = 240,
+        category = Electrical,
+        Tags = InHandCraft;Electrical,
+        SkillRequired = Electricity:4;Mechanics:2,
+        xpAward = Electricity:30;Mechanics:15,
+        OnTest = SN2BuildCallbacks.wirelessCraftOnTest,
+        Tooltip = Tooltip_SN2_CraftWirelessTerminal,
+        inputs
+        {
+            item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+            item 1 [Base.RadioReceiver],
+            item 1 [Base.RadioTransmitter],
+            item 4 [Base.ElectronicsScrap],
+            item 2 [Base.ElectricWire],
+            item 1 [Base.Amplifier],
+            item 1 [Base.Battery] flags[ItemCount] mode:destroy,
+        }
+        outputs
+        {
+            item 1 StorageNetwork2.SmartWirelessTerminal,
+        }
+    }
+}

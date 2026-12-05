@@ -4,5 +4,7 @@
     "SN2_SmartFridge": "智能冷藏柜",
     "SN2_SmartIncinerator": "智能焚化炉",
     "SN2_SmartWorkbench": "智能工作台",
-    "SN2_SmartCable": "智能线缆"
+    "SN2_SmartCable": "智能线缆",
+    "SN2_SmartWirelessStation": "智能无线基站",
+    "SN2_MakeSmartWirelessTerminal": "制作智能个人无线终端"
 }

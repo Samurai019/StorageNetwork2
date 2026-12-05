@@ -43,6 +43,13 @@ module Base
             DisplayName = UI_SN2_DevName_WORKBENCH,
             Icon = media/textures/Item_SN2_Workbench.png,
         }
+
+        entity ES_SN2_SmartWirelessStation
+        {
+            LuaWindowClass = ISEntityWindow,
+            DisplayName = UI_SN2_DevName_WIRELESS_STATION,
+            Icon = media/textures/Item_SN2_WirelessStation.png,
+        }
     }
 
     entity SN2_SmartTerminal
@@ -394,6 +401,53 @@ module Base
                 item 6 [Base.ElectronicsScrap],
                 item 4 [Base.ElectricWire],
                 item 2 [Base.EngineParts],
+                item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
+            }
+        }
+    }
+
+    entity SN2_SmartWirelessStation
+    {
+        component UiConfig
+        {
+            xuiSkin = default,
+            entityStyle = ES_SN2_SmartWirelessStation,
+            uiEnabled = false,
+        }
+        component SpriteConfig
+        {
+            health = 300,
+            skillBaseHealth = 50,
+            OnIsValid = SN2BuildCallbacks.wirelessStationOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
+            face SINGLE
+            {
+                layer
+                {
+                    row = sn2_devices_01_5,
+                }
+            }
+        }
+        component CraftRecipe
+        {
+            timedAction = MakingElectrical,
+            time = 280,
+            category = Electrical,
+            Tags = Electrical,
+            SkillRequired = Mechanics:4;Electricity:4,
+            xpAward = Electricity:40;Mechanics:25,
+            Tooltip = Tooltip_SN2_BuildWirelessStation,
+            inputs
+            {
+                item 1 tags[base:screwdriver] mode:keep flags[Prop1;NoBrokenItems],
+                item 1 tags[base:wrench] mode:keep flags[NoBrokenItems],
+                item 2 [Base.SheetMetal],
+                item 2 [Base.MetalBar],
+                item 6 [Base.ElectronicsScrap],
+                item 4 [Base.ElectricWire],
+                item 2 [Base.RadioReceiver],
+                item 2 [Base.RadioTransmitter],
+                item 1 [Base.Amplifier],
                 item 1 [Base.LightBulb;Base.LightBulbRed;Base.LightBulbGreen;Base.LightBulbBlue;Base.LightBulbYellow;Base.LightBulbCyan;Base.LightBulbMagenta;Base.LightBulbOrange;Base.LightBulbPurple;Base.LightBulbPink],
             }
         }

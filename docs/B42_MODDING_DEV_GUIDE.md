@@ -91,6 +91,16 @@ storAgenEtwork2/
 
 ### 2.1 美术与贴图制作规范
 
+0. **视觉风格锚定（Style Anchor — 必须与既有设备统一）**：
+   - **风格基准**：严格对齐 [sn2_term_s_off.png](file:///f:/WorkSpace/storAgenEtwork2/assets/sprites/sn2_term_s_off.png) 与 [sn2_crate_base.png](file:///f:/WorkSpace/storAgenEtwork2/assets/sprites/sn2_crate_base.png) 的 **1993 复古军工写实厚涂 / 3D 渲染质感**——哑光橄榄绿工业漆面 + 深枪灰 / 拉丝冷钢顶盖与边缘金属磨痕 + 柔和倒角高光、散热百叶及机械细节，符合 Project Zomboid 写实末世工业设备调性。
+   - **严格禁止**：**禁止粗颗粒像素风（Chunky Pixel Art）、纯色扁平色块、以及粗黑卡通描边**。即便目标尺寸是 `128×256` 或 `64×64`，也应先生成高分辨率写实渲染/厚涂图，再按下方管线缩放到位，保留材质明暗过渡与金属质感。
+   - **白底写实素材标准后处理管线**（参考 [process_wireless_sprites.py](file:///f:/WorkSpace/storAgenEtwork2/tools/process_wireless_sprites.py)）：
+     1. 原图统一采用**纯白 `#FFFFFF` 无阴影背景**，确保无地面杂物或卡通描边。
+     2. 边界洪泛抠白底（`thresh=212`）+ **2 轮高分辨率外缘灰白剥离**（防止细金属杆、天线等在缩小时混入白边）。
+     3. 盒式采样（`BOX`）缩放到目标像素尺寸并做**硬边二值化（`alpha >= 175 -> 255`）**。
+     4. **剪影内向色彩净化**：对所有紧邻透明区的外轮廓像素，若亮度明显高于内侧邻域则替换为内侧邻域均值或压暗，彻底消除白底残留亮边。
+     5. 单独叠加纯黑 `(0, 0, 0, alpha)` 接触阴影（可叠放箱子除外），并在深灰背景合成图上目视核对零白边后再打入图集。
+
 1. **尺寸规格**：
    - 世界家具底图与 LED 遮罩：**`128 × 256` RGBA PNG**，格子底面菱形中心在 **`(64, 224)`**。
    - 背包物品 & 建筑菜单图标：**`64 × 64` RGBA PNG**，命名 `Item_<名称>.png`（放在 `42/media/textures/`）。
@@ -327,6 +337,20 @@ storAgenEtwork2/
 15. **坑 15：随意写 `isThumpable = false` 或手动加减物体漏调 `RecalcAllWithNeighbours(true)`，导致没碰撞体积**
     - **原因**：原版 `IsoGridSquare.getSpecialSolid()` 会主动跳过 `isThumpable() == false` 的对象，相当于拿掉了引擎的一层碰撞双保险，只剩周围格子的碰撞矩阵（`collideMatrix`）兜底；一旦在 Debug 菜单放置、移除或切图时只调用了 `RecalcProperties()` 而漏掉 `RecalcAllWithNeighbours(true)`，人物就会直接穿模（或拆除后留空气墙）。另外：`.tiles` 里的 `IsHigh` 是给挂墙/吊顶高处装饰物用的，不该加在落地冰箱/焚化炉上；带 `solidtrans` 的家具紧挨窗户或矮栅栏时原版会主动让路防卡死（属正常设定）。
     - **避坑**：**坚持纯原版路径——不要写 `isThumpable = false`**（默认沙盒僵尸不拆不挡路的家具，耐久按原版配 `health` / `skillBaseHealth` 即可）；在自己手写的 `AddSpecialObject`、`RemoveTileObject`、`setSprite` 代码里，必须成对调用 `square:RecalcProperties()` 和 `square:RecalcAllWithNeighbours(true)`，而原版建筑菜单与搬运系统已经自带刷新，无需重复兜底。
+
+### 物品、翻译与高体素点击拾取坑
+
+16. **坑 16：`base:drainable` 物品被腰带手电筒 Mod 或默认穿戴逻辑被动掉电**
+    - **原因**：B42 `DrainableComboItem` 默认启用手持/装备更新计时，一些腰带光源 Mod 会遍历挂在腰带上的 `drainable` 物品或与手电同逻辑扣电。
+    - **避坑**：非光源类的可充电/耗电设备（如智能个人无线终端）必须在物品脚本显式写上 `UseWhileEquipped = false,`、`ActivatedItem = false,`、`TicksPerEquipUse = 0,`。
+
+17. **坑 17：翻译 JSON 中写了 `%1%` 导致游戏内显示 `100$s%`**
+    - **原因**：B42 的 `getText("key", arg)` 对 `%1%` 后紧跟的 `%` 会解析为格式符残留 `$s%`。
+    - **避坑**：任何需要显示百分比的翻译键都只写 **`%1`**，由 Lua 代码传入 `tostring(pct) .. "%"`，并在发版前用脚本扫描拦截 `%\d+%`。
+
+18. **坑 18：高体素单格设备（`128×256`）腰部/键盘区左右斜向格点击漏判**
+    - **原因**：在 PZ 2:1 等距视角中，位于 `(x, y)` 的高体素立式设备，底部落在 `(x, y)`、顶部落在 `(x-1, y-1)`，而**中部斜台面恰好投影在 `(x-1, y)` 和 `(x, y-1)` 上方**。若只检查 `(x, y)` 和 `(x+1, y+1)`，鼠标点在键盘台面上就会漏检或被后面的箱子/工作台抢先命中。
+    - **避坑**：对主终端的左键单击与右键拾取，使用 `isoToScreenX/Y` + `getCore():getZoom()` 按屏幕像素空间遍历前景顺序 `(1,1)` → `(1,0)` → `(0,1)` → `(0,0)` 并对照真实贴图包围盒命中判定。
 
 ---
 

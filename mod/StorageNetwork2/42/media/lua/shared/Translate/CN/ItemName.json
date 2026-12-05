@@ -4,5 +4,7 @@
     "StorageNetwork2.SmartFridge": "智能冷藏柜",
     "StorageNetwork2.SmartIncinerator": "智能焚化炉",
     "StorageNetwork2.SmartWorkbench": "智能工作台",
-    "StorageNetwork2.SmartCable": "智能线缆"
+    "StorageNetwork2.SmartCable": "智能线缆",
+    "StorageNetwork2.SmartWirelessStation": "智能无线基站",
+    "StorageNetwork2.SmartWirelessTerminal": "智能个人无线终端"
 }

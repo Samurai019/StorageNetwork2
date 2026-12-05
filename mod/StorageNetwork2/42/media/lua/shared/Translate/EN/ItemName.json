@@ -4,5 +4,7 @@
     "StorageNetwork2.SmartFridge": "SN2 Smart Fridge",
     "StorageNetwork2.SmartIncinerator": "SN2 Smart Incinerator",
     "StorageNetwork2.SmartWorkbench": "SN2 Smart Workbench",
-    "StorageNetwork2.SmartCable": "SN2 Smart Cable"
+    "StorageNetwork2.SmartCable": "SN2 Smart Cable",
+    "StorageNetwork2.SmartWirelessStation": "SN2 Smart Wireless Station",
+    "StorageNetwork2.SmartWirelessTerminal": "SN2 Smart Personal Wireless Terminal"
 }

@@ -4,5 +4,7 @@
     "Tooltip_SN2_BuildFridge": "智能冷藏柜，接入网络以提升冷藏储物区容量，提供冷藏功能。",
     "Tooltip_SN2_BuildIncinerator": "智能焚化炉，接入网络以解锁销毁物品功能。",
     "Tooltip_SN2_BuildWorkbench": "智能工作台，接入网络以解锁托管制造功能，并提高制造效率。",
-    "Tooltip_SN2_BuildCable": "智能线缆，可连接其他智能设备。"
+    "Tooltip_SN2_BuildCable": "智能线缆，可连接其他智能设备。",
+    "Tooltip_SN2_BuildWirelessStation": "智能无线基站，接入通电存储网络后，支持已绑定的智能个人无线终端在全图任意位置远程存取与合成。",
+    "Tooltip_SN2_CraftWirelessTerminal": "手持式智能个人无线终端。装入电池并右键家里通电的主终端进行绑定后，只要网络中接入了智能无线基站，即可在背包右键或双击随时远程打开完整终端（按存取物品重量消耗电池电量）。"
 }

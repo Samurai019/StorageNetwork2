@@ -4,5 +4,7 @@
     "Tooltip_SN2_BuildFridge": "Smart fridge. Connect to the network to expand refrigerated storage capacity and keep perishables fresh.",
     "Tooltip_SN2_BuildIncinerator": "Smart incinerator. Connect to the network to unlock item deletion.",
     "Tooltip_SN2_BuildWorkbench": "Smart workbench. Connect to the network to unlock delegated crafting and boost crafting efficiency.",
-    "Tooltip_SN2_BuildCable": "Smart cable. Links other smart devices together."
+    "Tooltip_SN2_BuildCable": "Smart cable. Links other smart devices together.",
+    "Tooltip_SN2_BuildWirelessStation": "Smart wireless station. Connect to a powered storage network to enable map-wide access for bound Smart Personal Wireless Terminals.",
+    "Tooltip_SN2_CraftWirelessTerminal": "Handheld Smart Personal Wireless Terminal. Insert a battery and right-click a home Storage Terminal to bind; with a Smart Wireless Station on the network, right-click or double-click in inventory to open the full terminal anywhere (drains battery by transferred weight)."
 }

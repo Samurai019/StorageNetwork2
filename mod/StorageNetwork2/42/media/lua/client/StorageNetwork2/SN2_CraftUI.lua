@@ -273,7 +273,7 @@ function SN2CraftStepPrepareAction:isValid()
 end
 
 function SN2CraftStepPrepareAction:update()
-    if self.session and self.session.terminalObj then
+    if self.session and self.session.terminalObj and type(self.session.terminalObj) ~= "string" then
         self.character:faceThisObject(self.session.terminalObj)
     end
     if SN2CraftWindow.instance and SN2CraftWindow.instance:getIsVisible() then
@@ -345,6 +345,7 @@ function SN2CraftStepPrepareAction:perform()
 
     -- Withdraw needed items from StorageVault into player main inventory
     local inv = self.character:getInventory()
+    local withdrawnWeight = 0.0
     if self.plan.withdraws and inv then
         for _, req in ipairs(self.plan.withdraws) do
             local reqCount = math.floor(req.count or 0)
@@ -352,6 +353,9 @@ function SN2CraftStepPrepareAction:perform()
                 local res = StorageNetwork2.withdrawReturningItems(
                         s.terminalObj, req.zone, req.key, reqCount, inv
                 )
+                if res and (res.withdrawnWeight or 0) > 0 then
+                    withdrawnWeight = withdrawnWeight + (tonumber(res.withdrawnWeight) or 0)
+                end
                 if req.isKeep and res and res.items then
                     for _, wItem in ipairs(res.items) do
                         table.insert(s.borrowedFromVault, {
@@ -362,6 +366,12 @@ function SN2CraftStepPrepareAction:perform()
                 end
             end
         end
+    end
+    if withdrawnWeight > 0 and StorageNetwork2 then
+        if s.wirelessItem then
+            StorageNetwork2.drainWirelessBattery(s.wirelessItem, withdrawnWeight)
+        end
+        StorageNetwork2.drainTerminalBackupBattery(s.terminalObj, withdrawnWeight)
     end
 
     ISInventoryPage.renderDirty = true
@@ -487,8 +497,17 @@ local function setCraftBannerIfMatching(terminalObj, text)
 end
 
 local function isTerminalNetworkWorkbenchReady(terminalObj)
-    if not terminalObj or not terminalObj.getSquare or not terminalObj:getSquare() then
+    if not terminalObj then
         return false, "NO_POWER"
+    end
+    if type(terminalObj) ~= "string" then
+        if not terminalObj.getSquare or not terminalObj:getSquare() then
+            return false, "NO_POWER"
+        end
+    else
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            return false, "NO_POWER"
+        end
     end
     local st = StorageNetwork2 and StorageNetwork2.inspectTerminalState(terminalObj)
     if not st or not st.valid then
@@ -498,6 +517,9 @@ local function isTerminalNetworkWorkbenchReady(terminalObj)
         return false, "CONFLICT"
     end
     if not st.powered then
+        return false, "NO_POWER"
+    end
+    if type(terminalObj) == "string" and not st.hasWirelessStation then
         return false, "NO_POWER"
     end
     if st.hasWorkbench ~= true then
@@ -543,6 +565,7 @@ local function executeWorkbenchSingleCraft(job)
 
     -- Synchronously withdraw exact vault ingredients at craft completion
     local inv = player:getInventory()
+    local withdrawnWeight = 0.0
     if plan.withdraws and inv then
         for _, req in ipairs(plan.withdraws) do
             local reqCount = math.floor(req.count or 0)
@@ -550,6 +573,9 @@ local function executeWorkbenchSingleCraft(job)
                 local res = StorageNetwork2.withdrawReturningItems(
                         job.terminalObj, req.zone, req.key, reqCount, inv
                 )
+                if res and (res.withdrawnWeight or 0) > 0 then
+                    withdrawnWeight = withdrawnWeight + (tonumber(res.withdrawnWeight) or 0)
+                end
                 if req.isKeep and res and res.items then
                     for _, wItem in ipairs(res.items) do
                         table.insert(job.borrowedFromVault, {
@@ -561,10 +587,17 @@ local function executeWorkbenchSingleCraft(job)
             end
         end
     end
+    if withdrawnWeight > 0 and StorageNetwork2 then
+        if job.wirelessItem then
+            StorageNetwork2.drainWirelessBattery(job.wirelessItem, withdrawnWeight)
+        end
+        StorageNetwork2.drainTerminalBackupBattery(job.terminalObj, withdrawnWeight)
+    end
 
     -- Run vanilla HandcraftLogic (computes XP award, OnCreate hooks, tool durability/uses)
     local postTbl = SN2CraftUtils.collectRealContainersTable(player, job.playerNum)
-    local logic = HandcraftLogic.new(player, nil, job.terminalObj)
+    local worldObj = (type(job.terminalObj) ~= "string") and job.terminalObj or nil
+    local logic = HandcraftLogic.new(player, nil, worldObj)
     logic:setContainers(SN2CraftUtils.toJavaContainerList(postTbl))
     logic:setRecipe(craftRecipe)
     if logic.refresh then
@@ -626,11 +659,21 @@ local function executeWorkbenchSingleCraft(job)
     -- Route crafted outputs (TERMINAL default vs INVENTORY) & return kept tools
     if job.outputMode == "TERMINAL" and job.terminalObj then
         local ready, _ = isTerminalNetworkWorkbenchReady(job.terminalObj)
+        local depositedWeight = 0.0
         for i = 0, created:size() - 1 do
             local outItem = created:get(i)
             if outItem and ready then
-                StorageNetwork2.depositCraftOutput(job.terminalObj, player, outItem)
+                local dRes = StorageNetwork2.depositCraftOutput(job.terminalObj, player, outItem)
+                if dRes and dRes.ok and (dRes.itemWeight or 0) > 0 then
+                    depositedWeight = depositedWeight + (tonumber(dRes.itemWeight) or 0)
+                end
             end
+        end
+        if depositedWeight > 0 and StorageNetwork2 then
+            if job.wirelessItem then
+                StorageNetwork2.drainWirelessBattery(job.wirelessItem, depositedWeight)
+            end
+            StorageNetwork2.drainTerminalBackupBattery(job.terminalObj, depositedWeight)
         end
     end
     SN2CraftWindow.executeToolReturns(job)
@@ -697,7 +740,7 @@ function SN2WorkbenchJobManager.resetAll()
     end
 end
 
-function SN2WorkbenchJobManager.startJob(player, playerNum, terminalObj, recipeName, preferredTypes, totalCount, outputMode)
+function SN2WorkbenchJobManager.startJob(player, playerNum, terminalObj, recipeName, preferredTypes, totalCount, outputMode, wirelessItem)
     if not player or not terminalObj or not recipeName then return nil end
     if SN2WorkbenchJobManager.jobs[terminalObj] then
         SN2WorkbenchJobManager.stopJob(terminalObj, nil)
@@ -714,6 +757,7 @@ function SN2WorkbenchJobManager.startJob(player, playerNum, terminalObj, recipeN
         player = player,
         playerNum = playerNum or 0,
         terminalObj = terminalObj,
+        wirelessItem = wirelessItem,
         recipeName = recipeName,
         preferredTypes = preferredTypes,
         totalCount = math.max(1, math.floor(totalCount or 1)),
@@ -832,7 +876,7 @@ function SN2AssistWorkbenchCraftAction:isValid()
 end
 
 function SN2AssistWorkbenchCraftAction:update()
-    if self.session and self.session.terminalObj then
+    if self.session and self.session.terminalObj and type(self.session.terminalObj) ~= "string" then
         self.character:faceThisObject(self.session.terminalObj)
     end
     if SN2CraftWindow.instance and SN2CraftWindow.instance:getIsVisible() then
@@ -855,7 +899,7 @@ function SN2AssistWorkbenchCraftAction:start()
     self.animFrame = 1
     self.lastAnimMs = getTimestampMs()
 
-    if self.session and self.session.terminalObj then
+    if self.session and self.session.terminalObj and type(self.session.terminalObj) ~= "string" then
         self.character:faceThisObject(self.session.terminalObj)
     end
     -- Always play Loot/storage animation in Assist mode so player never looks awkward swinging tools
@@ -990,6 +1034,24 @@ end
 
 function SN2CraftWindow.isSessionInRangeAndPowered(session)
     if not session or not session.player or not session.terminalObj then return false end
+    if session.wirelessItem ~= nil or type(session.terminalObj) == "string" then
+        if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
+            return false
+        end
+        if session.wirelessItem ~= nil then
+            if SN2_PlayerHasItem and not SN2_PlayerHasItem(session.player, session.wirelessItem) then
+                return false
+            end
+            if StorageNetwork2 and StorageNetwork2.getWirelessBatteryLevel(session.wirelessItem) <= 0.0001 then
+                return false
+            end
+        end
+        local state = StorageNetwork2.inspectTerminalState(session.terminalObj)
+        if not state or not state.valid or state.conflict or not state.powered or not state.hasWirelessStation then
+            return false
+        end
+        return true
+    end
     local sq = session.terminalObj:getSquare()
     local pSq = session.player:getSquare()
     if not sq or not pSq then return false end
@@ -1151,7 +1213,8 @@ function SN2CraftWindow.enqueueSingleHandcraft(session)
     local recipeObj = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(session.recipeName)
     if not recipeObj then return false end
 
-    local logic = HandcraftLogic.new(player, nil, session.terminalObj)
+    local worldObj = (type(session.terminalObj) ~= "string") and session.terminalObj or nil
+    local logic = HandcraftLogic.new(player, nil, worldObj)
     local realTbl = SN2CraftUtils.collectRealContainersTable(player, session.playerNum)
     logic:setContainers(SN2CraftUtils.toJavaContainerList(realTbl))
     logic:setRecipe(recipeObj)
@@ -1204,14 +1267,22 @@ function SN2CraftWindow.onSingleCraftFinished(session, action, logic)
         end
 
         local depositedCount = 0
+        local depositedWeight = 0.0
         for i = 0, created:size() - 1 do
             local outItem = created:get(i)
             if outItem then
                 local res = StorageNetwork2.depositCraftOutput(session.terminalObj, player, outItem)
                 if res and res.ok then
                     depositedCount = depositedCount + 1
+                    depositedWeight = depositedWeight + (tonumber(res.itemWeight) or 0)
                 end
             end
+        end
+        if depositedWeight > 0 and StorageNetwork2 then
+            if session.wirelessItem then
+                StorageNetwork2.drainWirelessBattery(session.wirelessItem, depositedWeight)
+            end
+            StorageNetwork2.drainTerminalBackupBattery(session.terminalObj, depositedWeight)
         end
         if depositedCount > 0 and SN2TransferFlicker and SN2TransferFlicker.start then
             SN2TransferFlicker.start(session.terminalObj, 1.0)
@@ -2065,7 +2136,7 @@ function SN2CraftWindow:onClickStartOrStop()
     local wbMode = SN2CraftWindow.getPreferredWorkbenchMode(player)
 
     if useBench and wbMode == "DELEGATED" then
-        SN2WorkbenchJobManager.startJob(player, self.playerNum, self.terminalObj, self.selectedRecipeName, prefs, qty, "TERMINAL")
+        SN2WorkbenchJobManager.startJob(player, self.playerNum, self.terminalObj, self.selectedRecipeName, prefs, qty, "TERMINAL", self.wirelessItem)
         self:updateControlStates()
         return
     end
@@ -2076,6 +2147,7 @@ function SN2CraftWindow:onClickStartOrStop()
         player = player,
         playerNum = self.playerNum,
         terminalObj = self.terminalObj,
+        wirelessItem = self.wirelessItem,
         recipeName = self.selectedRecipeName,
         preferredTypes = prefs,
         totalCount = qty,
@@ -2444,12 +2516,13 @@ function SN2CraftWindow:update()
     end
 end
 
-function SN2CraftWindow:new(x, y, width, height, playerNum, terminalObj)
+function SN2CraftWindow:new(x, y, width, height, playerNum, terminalObj, wirelessItem)
     local o = ISPanel:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
     o.playerNum = playerNum
     o.terminalObj = terminalObj
+    o.wirelessItem = wirelessItem
     o.backgroundColor = { r = 0.04, g = 0.04, b = 0.05, a = 0.35 }
     o.borderColor = { r = 0.36, g = 0.36, b = 0.40, a = 0.65 }
     o.categoryFilter = "ALL"

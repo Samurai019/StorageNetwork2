@@ -15,5 +15,9 @@
     "Sandbox_SN2_WorkbenchEfficiencyPercent": "单台智能工作台效率加成百分比",
     "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "每台智能工作台提供的效率数值（默认 50）。辅助制造模式下在玩家 100% 基础上叠加，托管制造模式下仅累加工作台自身效率。",
     "Sandbox_SN2_DelegatedGrantXp": "托管制造允许获得经验",
-    "Sandbox_SN2_DelegatedGrantXp_tooltip": "默认关闭：托管制造模式下工作台独立后台生产不会给玩家加技能经验；开启后，托管制造完成时也会照常获得经验。"
+    "Sandbox_SN2_DelegatedGrantXp_tooltip": "默认关闭：托管制造模式下工作台独立后台生产不会给玩家加技能经验；开启后，托管制造完成时也会照常获得经验。",
+    "Sandbox_SN2_EnableWirelessTerminal": "启用智能无线基站与个人无线终端",
+    "Sandbox_SN2_EnableWirelessTerminal_tooltip": "开启后，允许建造智能无线基站并制作/使用智能个人无线终端进行全图远程存取；关闭后，将禁用无线终端与无线基站的制作、建造与连接。",
+    "Sandbox_SN2_WirelessBatteryDrainPerKg": "无线终端每千克传输耗电量",
+    "Sandbox_SN2_WirelessBatteryDrainPerKg_tooltip": "通过智能个人无线终端远程存入或取出物品时，每 1.0 重量消耗的手持电池电量比例（默认 0.005，即每搬运 200 重量耗尽一节满电电池；设为 0 则不耗电）。"
 }
