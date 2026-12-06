@@ -311,6 +311,31 @@ public final class NetworkTopology {
         return false;
     }
 
+    public static boolean squareHasCable(IsoGridSquare sq) {
+        if (sq == null) return false;
+        List<IsoObject> objs = sq.getObjects();
+        if (objs == null) return false;
+        for (int i = 0; i < objs.size(); i++) {
+            if (DeviceSpriteRegistry.TYPE_CABLE.equals(getDeviceType(objs.get(i)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean squareHasNonCableDevice(IsoGridSquare sq) {
+        if (sq == null) return false;
+        List<IsoObject> objs = sq.getObjects();
+        if (objs == null) return false;
+        for (int i = 0; i < objs.size(); i++) {
+            String t = getDeviceType(objs.get(i));
+            if (!t.isEmpty() && !DeviceSpriteRegistry.TYPE_CABLE.equals(t)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isGridPowerActive() {
         try {
             int shutDay = (SandboxOptions.instance != null) ? SandboxOptions.instance.getElecShutModifier() : -1;
@@ -390,6 +415,29 @@ public final class NetworkTopology {
         for (int[] d : DIRS_NESW) {
             IsoGridSquare nb = cell.getGridSquare(x + d[0], y + d[1], z);
             if (squareHasAnyDevice(nb)) {
+                mask |= d[2];
+            }
+        }
+        return mask;
+    }
+
+    /**
+     * Computes the cardinal bitmask of neighboring Smart Cables touching a non-cable device square,
+     * used to attach a floor-layer connection stub underneath the device.
+     */
+    public static int computeDeviceCableStubMask(IsoGridSquare sq) {
+        if (sq == null || squareHasCable(sq) || !squareHasNonCableDevice(sq)) {
+            return 0;
+        }
+        IsoCell cell = sq.getCell();
+        if (cell == null) return 0;
+        int x = sq.getX();
+        int y = sq.getY();
+        int z = sq.getZ();
+        int mask = 0;
+        for (int[] d : DIRS_NESW) {
+            IsoGridSquare nb = cell.getGridSquare(x + d[0], y + d[1], z);
+            if (squareHasCable(nb)) {
                 mask |= d[2];
             }
         }
@@ -566,6 +614,7 @@ public final class NetworkTopology {
         TOPOLOGY_SCAN_CACHES.clear();
         TopologyInfo info = scanFromSquare(sq, vaultMgr);
         String lightMode = resolveSteadyLightMode(info, vaultMgr);
+        Set<IsoGridSquare> syncedFloors = new HashSet<>();
         for (DeviceRef dev : info.allDevices) {
             if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type)) {
                 boolean wbPowered = !info.terminals.isEmpty()
@@ -573,11 +622,25 @@ public final class NetworkTopology {
                         : (!SN2SandboxConfig.isPowerRequired() || squareHasPower(dev.square));
                 DeviceSpriteRegistry.applyWorkbenchVisual(dev.object, dev.dir, dev.half, 0, lightMode, true);
                 syncWorkbenchLight(dev.square, wbPowered);
+                if (dev.square != null && syncedFloors.add(dev.square)) {
+                    DeviceSpriteRegistry.syncDeviceFloorCableStub(
+                            dev.square,
+                            computeDeviceCableStubMask(dev.square),
+                            lightMode
+                    );
+                }
             } else {
                 int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
                         ? computeCableMask(dev.square)
                         : 0;
                 DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, lightMode);
+                if (dev.square != null && syncedFloors.add(dev.square)) {
+                    int stubMask = squareHasNonCableDevice(dev.square)
+                            ? computeDeviceCableStubMask(dev.square)
+                            : 0;
+                    String stubLight = (stubMask > 0) ? lightMode : DeviceSpriteRegistry.LIGHT_OFF;
+                    DeviceSpriteRegistry.syncDeviceFloorCableStub(dev.square, stubMask, stubLight);
+                }
             }
         }
         return info;
@@ -596,6 +659,9 @@ public final class NetworkTopology {
         if (!hasWorkbenchOnSquare(centerSq)) {
             removeWorkbenchLightAtSquare(centerSq);
         }
+        if (!squareHasNonCableDevice(centerSq)) {
+            DeviceSpriteRegistry.syncDeviceFloorCableStub(centerSq, 0, DeviceSpriteRegistry.LIGHT_OFF);
+        }
 
         if (squareHasAnyDevice(centerSq)) {
             TopologyInfo info = refreshComponentVisuals(centerSq, vaultMgr);
@@ -613,6 +679,9 @@ public final class NetworkTopology {
             if (nb != null) {
                 if (!hasWorkbenchOnSquare(nb)) {
                     removeWorkbenchLightAtSquare(nb);
+                }
+                if (!squareHasNonCableDevice(nb)) {
+                    DeviceSpriteRegistry.syncDeviceFloorCableStub(nb, 0, DeviceSpriteRegistry.LIGHT_OFF);
                 }
                 if (!processed.contains(nb) && squareHasAnyDevice(nb)) {
                     TopologyInfo info = refreshComponentVisuals(nb, vaultMgr);

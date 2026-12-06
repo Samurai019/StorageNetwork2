@@ -6,10 +6,12 @@ import zombie.iso.IsoObject;
 import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.objects.IsoThumpable;
 import zombie.iso.sprite.IsoSprite;
+import zombie.iso.sprite.IsoSpriteInstance;
 import zombie.iso.sprite.IsoSpriteManager;
 import zombie.tileDepth.TileDepthTexture;
 import zombie.tileDepth.TileDepthTextureManager;
 
+import java.util.ArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -51,6 +53,7 @@ public final class DeviceSpriteRegistry {
     public static final String LED_SHEET_PREFIX = "sn2_led_01_";
     public static final String BENCH_SHEET_PREFIX = "sn2_bench_01_";
     public static final String BENCH_LED_SHEET_PREFIX = "sn2_bench_led_01_";
+    public static final String CABLE_STUB_SHEET_PREFIX = "sn2_cable_stub_01_";
 
     private static final String[] DIRS = { "s", "e", "n", "w" };
     private static boolean verified = false;
@@ -255,7 +258,8 @@ public final class DeviceSpriteRegistry {
         IsoSprite ledProbe = mgr.getSprite(LED_SHEET_PREFIX + "0");
         IsoSprite benchProbe = mgr.getSprite(BENCH_SHEET_PREFIX + "0");
         IsoSprite benchLedProbe = mgr.getSprite(BENCH_LED_SHEET_PREFIX + "0");
-        if (baseProbe == null || ledProbe == null || benchProbe == null || benchLedProbe == null) {
+        IsoSprite cableStubProbe = mgr.getSprite(CABLE_STUB_SHEET_PREFIX + "0");
+        if (baseProbe == null || ledProbe == null || benchProbe == null || benchLedProbe == null || cableStubProbe == null) {
             return false;
         }
 
@@ -281,7 +285,7 @@ public final class DeviceSpriteRegistry {
         verified = true;
         System.out.println(
                 "[StorageNetwork2] Verified native tilepack sprites (sn2_devices_01_0..31, sn2_led_01_0..31, "
-                        + "sn2_bench_01_0..31, sn2_bench_led_01_0..7), crateDepth=true"
+                        + "sn2_bench_01_0..31, sn2_bench_led_01_0..7, sn2_cable_stub_01_0..31), crateDepth=true"
         );
         return true;
     }
@@ -431,6 +435,12 @@ public final class DeviceSpriteRegistry {
             return;
         }
 
+        float[] rgba = new float[4];
+        resolveLightColor(mode, rgba);
+        obj.setOverlaySprite(ledName, rgba[0], rgba[1], rgba[2], rgba[3], false);
+    }
+
+    private static void resolveLightColor(String mode, float[] outRgba) {
         float r, g, b, a;
         switch (mode) {
             case LIGHT_RED:
@@ -470,6 +480,122 @@ public final class DeviceSpriteRegistry {
                 a = 1.0f;
                 break;
         }
-        obj.setOverlaySprite(ledName, r, g, b, a, false);
+        outRgba[0] = r;
+        outRgba[1] = g;
+        outRgba[2] = b;
+        outRgba[3] = a;
+    }
+
+    public static boolean isCableStubSpriteName(String name) {
+        if (name == null) return false;
+        if (name.startsWith(CABLE_STUB_SHEET_PREFIX)) {
+            try {
+                int slot = Integer.parseInt(name.substring(CABLE_STUB_SHEET_PREFIX.length()));
+                return slot >= 0 && slot <= 31;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        int slot = -1;
+        if (name.startsWith(SHEET_PREFIX)) {
+            try {
+                slot = Integer.parseInt(name.substring(SHEET_PREFIX.length()));
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        } else if (name.startsWith(LED_SHEET_PREFIX)) {
+            try {
+                slot = Integer.parseInt(name.substring(LED_SHEET_PREFIX.length()));
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return slot >= 16 && slot <= 31;
+    }
+
+    private static IsoSpriteInstance newFloorStubInstance(IsoSprite spr) {
+        IsoSpriteInstance inst = IsoSpriteInstance.get(spr);
+        inst.tintr = 1.0f;
+        inst.tintg = 1.0f;
+        inst.tintb = 1.0f;
+        inst.alpha = 1.0f;
+        inst.targetAlpha = 1.0f;
+        inst.copyTargetAlpha = false;
+        inst.multiplyObjectAlpha = false;
+        inst.offX = 0.0f;
+        inst.offY = 0.0f;
+        inst.offZ = 0.0f;
+        inst.flip = false;
+        return inst;
+    }
+
+    /**
+     * Attaches (or clears) a single pre-baked floor-layer under-device cable stub on
+     * {@code sq.getFloor()} so adjacent cables visually run straight underneath devices
+     * with identical ambient lighting to normal cables.
+     */
+    public static void syncDeviceFloorCableStub(IsoGridSquare sq, int stubMask, String lightMode) {
+        if (sq == null) return;
+        IsoObject floor = sq.getFloor();
+        if (floor == null) return;
+        if (!verified && !ensureRegistered()) {
+            return;
+        }
+
+        int mask = Math.max(0, Math.min(15, stubMask));
+        String mode = (lightMode == null) ? LIGHT_OFF : lightMode;
+        final String wantSprite;
+        if (mask <= 0) {
+            wantSprite = null;
+        } else if (LIGHT_OFF.equals(mode)) {
+            wantSprite = SHEET_PREFIX + (16 + mask);
+        } else if (LIGHT_RED.equals(mode)) {
+            wantSprite = CABLE_STUB_SHEET_PREFIX + (16 + mask);
+        } else {
+            wantSprite = CABLE_STUB_SHEET_PREFIX + mask;
+        }
+
+        // Fast no-op check: skip chunk invalidation when floor stub already matches
+        ArrayList<IsoSpriteInstance> attached = floor.getAttachedAnimSprite();
+        int matches = 0;
+        boolean hasMismatch = false;
+        if (attached != null) {
+            for (int i = 0; i < attached.size(); i++) {
+                IsoSpriteInstance inst = attached.get(i);
+                if (inst == null || inst.getParentSprite() == null) continue;
+                String sprName = inst.getParentSprite().getName();
+                if (!isCableStubSpriteName(sprName)) continue;
+
+                if (wantSprite != null && wantSprite.equals(sprName)) {
+                    matches++;
+                } else {
+                    hasMismatch = true;
+                    break;
+                }
+            }
+        }
+        int expected = (wantSprite != null) ? 1 : 0;
+        if (!hasMismatch && matches == expected) {
+            return;
+        }
+
+        // Remove only our cable stub entries, leaving vanilla floor rugs/overlays intact
+        if (attached != null) {
+            for (int i = attached.size() - 1; i >= 0; i--) {
+                IsoSpriteInstance inst = attached.get(i);
+                if (inst != null && inst.getParentSprite() != null
+                        && isCableStubSpriteName(inst.getParentSprite().getName())) {
+                    floor.RemoveAttachedAnim(i);
+                }
+            }
+        }
+
+        if (wantSprite == null) {
+            return;
+        }
+        IsoSprite stubSpr = IsoSpriteManager.instance.getSprite(wantSprite);
+        if (stubSpr != null) {
+            floor.addAttachedAnimSpriteInstance(newFloorStubInstance(stubSpr));
+        }
     }
 }

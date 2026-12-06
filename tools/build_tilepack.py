@@ -102,7 +102,7 @@ def _build_device_tileset_spec() -> list[tuple[int, str, list[tuple[str, str]]] 
             ("PickUpLevel", "0"),
             ("PickUpWeight", "100"),
             ("ScrapSize", "Medium"),
-            ("Surface", "32"),
+            ("Surface", "27"),
             ("solidtrans", ""),
         ],
     )
@@ -247,6 +247,23 @@ def _build_bench_led_tileset_spec() -> list[tuple[int, str, list[tuple[str, str]
     return slots
 
 
+def _build_cable_stub_tileset_spec() -> list[tuple[int, str, list[tuple[str, str]]] | None]:
+    """Return 32-slot specification for pre-baked green (0..15) and red (16..31) floor cable stubs."""
+    slots: list[tuple[int, str, list[tuple[str, str]]] | None] = [None] * TILES_PER_SHEET
+    for mask in range(16):
+        slots[mask] = (
+            mask,
+            f"sn2_cable_{mask}_green.png",
+            [("FloorOverlay", ""), ("attachedFloor", "")],
+        )
+        slots[16 + mask] = (
+            16 + mask,
+            f"sn2_cable_{mask}_red.png",
+            [("FloorOverlay", ""), ("attachedFloor", "")],
+        )
+    return slots
+
+
 def _validate_and_load_sprite(path: Path) -> Image.Image:
     """Load a 128x256 RGBA sprite and reject non-black semi-transparent halo pixels."""
     if not path.is_file():
@@ -298,6 +315,12 @@ def build_pack_and_tiles(
             [
                 ("sn2_bench_01", "sn2_bench_01.png", 3, _build_bench_tileset_spec()),
                 ("sn2_bench_led_01", "sn2_bench_led_01.png", 4, _build_bench_led_tileset_spec()),
+            ],
+        ),
+        (
+            "SN2_Devices2",
+            [
+                ("sn2_cable_stub_01", "sn2_cable_stub_01.png", 5, _build_cable_stub_tileset_spec()),
             ],
         ),
     ]
@@ -385,7 +408,7 @@ def verify_outputs(pack_path: Path, tiles_path: Path, assign_path: Path, expecte
     pdata = pack_path.read_bytes()
     assert pdata[:4] == b"PZPK", "Bad .pack magic"
     ver, num_pages = struct.unpack_from("<II", pdata, 4)
-    assert ver == 1 and num_pages == 2
+    assert ver == 1 and num_pages == 3
     off = 12
     seen_names: set[str] = set()
     total_parsed = 0
@@ -413,11 +436,12 @@ def verify_outputs(pack_path: Path, tiles_path: Path, assign_path: Path, expecte
     assert "sn2_devices_01_5" in seen_names and "sn2_led_01_5" in seen_names
     assert "sn2_bench_01_0" in seen_names and "sn2_bench_01_31" in seen_names
     assert "sn2_bench_led_01_0" in seen_names and "sn2_bench_led_01_7" in seen_names
+    assert "sn2_cable_stub_01_0" in seen_names and "sn2_cable_stub_01_31" in seen_names
 
     tdata = tiles_path.read_bytes()
     assert tdata[:4] == b"tdef", "Bad .tiles magic"
     tver, n_sets = struct.unpack_from("<II", tdata, 4)
-    assert tver == 1 and n_sets == 4
+    assert tver == 1 and n_sets == 5
     toff = 12
 
     def _read_line() -> str:

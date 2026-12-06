@@ -11,3 +11,7 @@ gradle.properties
 *.iml
 .vscode/
 *.log
+
+# Python cache
+__pycache__/
+*.pyc
