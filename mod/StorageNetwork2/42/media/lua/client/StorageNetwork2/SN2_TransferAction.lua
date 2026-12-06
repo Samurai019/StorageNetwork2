@@ -65,20 +65,39 @@ end
 -- ============================================================================
 SN2TransferFlicker = SN2TransferFlicker or {}
 SN2TransferFlicker.activeTerminals = SN2TransferFlicker.activeTerminals or {}
-SN2TransferFlicker.easterEggTerminals = SN2TransferFlicker.easterEggTerminals or {}
+SN2TransferFlicker.timedTerminals = SN2TransferFlicker.timedTerminals or {}
 SN2TransferFlicker.tickHooked = SN2TransferFlicker.tickHooked or false
 SN2TransferFlicker.lastPulseMs = SN2TransferFlicker.lastPulseMs or 0
 
-local FLICKER_INTERVAL_MS = 140
+local FLICKER_INTERVAL_MS = 45
+local lastTransferSaveMs = 0
+local lastTransferUiMs = 0
+local lastTransferSoundMs = 0
+local lastTransferInvDirtyMs = 0
+local lastTransferLoopSoundMs = 0
 
 local function hasAnyActiveFlicker()
     for _, v in pairs(SN2TransferFlicker.activeTerminals) do
         if v then return true end
     end
-    for _, v in pairs(SN2TransferFlicker.easterEggTerminals) do
+    for _, v in pairs(SN2TransferFlicker.timedTerminals) do
         if v then return true end
     end
     return false
+end
+
+local function mergeFlickerZone(z1, z2)
+    if not z1 then return z2 or "NORMAL" end
+    if not z2 then return z1 end
+    if z1 == z2 then return z1 end
+    return "BOTH"
+end
+
+local function isFlickerTargetValid(termObj)
+    if type(termObj) == "string" then
+        return termObj ~= ""
+    end
+    return termObj ~= nil and termObj.getSquare ~= nil and termObj:getSquare() ~= nil
 end
 
 local onSN2FlickerTick
@@ -106,119 +125,172 @@ onSN2FlickerTick = function()
     end
     SN2TransferFlicker.lastPulseMs = now
 
-    local targets = {}
-    for termObj, _ in pairs(SN2TransferFlicker.easterEggTerminals) do
-        if SN2TransferFlicker.easterEggTerminals[termObj] == true then
-            targets[termObj] = "EASTER_EGG"
+    local expired = {}
+    for termObj, entry in pairs(SN2TransferFlicker.timedTerminals) do
+        if entry and now >= (entry.expireMs or 0) then
+            table.insert(expired, termObj)
         end
     end
-    for termObj, zoneName in pairs(SN2TransferFlicker.activeTerminals) do
-        if zoneName then
-            targets[termObj] = zoneName
+    for _, termObj in ipairs(expired) do
+        SN2TransferFlicker.timedTerminals[termObj] = nil
+        if not SN2TransferFlicker.activeTerminals[termObj] and isFlickerTargetValid(termObj) then
+            StorageNetwork2.pulseNetworkTransferLights(termObj, false, "", false)
+        end
+    end
+
+    local targets = {}
+    for termObj, entry in pairs(SN2TransferFlicker.activeTerminals) do
+        if entry then
+            targets[termObj] = {
+                zone = entry.zone or "NORMAL",
+                isWireless = entry.isWireless == true,
+            }
+        end
+    end
+    for termObj, entry in pairs(SN2TransferFlicker.timedTerminals) do
+        if entry then
+            local prev = targets[termObj]
+            if prev then
+                prev.zone = mergeFlickerZone(prev.zone, entry.zone)
+                prev.isWireless = prev.isWireless or (entry.isWireless == true)
+            else
+                targets[termObj] = {
+                    zone = entry.zone or "BOTH",
+                    isWireless = entry.isWireless == true,
+                }
+            end
         end
     end
 
     local stale = {}
     for termObj, mode in pairs(targets) do
-        local sq = termObj and termObj.getSquare and termObj:getSquare()
-        if sq then
-            StorageNetwork2.pulseNetworkTransferLights(termObj, true, mode)
+        if isFlickerTargetValid(termObj) then
+            StorageNetwork2.pulseNetworkTransferLights(termObj, true, mode.zone, mode.isWireless)
         else
             table.insert(stale, termObj)
         end
     end
     for _, obj in ipairs(stale) do
         SN2TransferFlicker.activeTerminals[obj] = nil
-        SN2TransferFlicker.easterEggTerminals[obj] = nil
+        SN2TransferFlicker.timedTerminals[obj] = nil
     end
 
     unhookFlickerTickIfIdle()
 end
 
 function SN2TransferFlicker.isActive(terminalObj)
-    return terminalObj ~= nil and (
-        SN2TransferFlicker.activeTerminals[terminalObj] ~= nil
-        or SN2TransferFlicker.easterEggTerminals[terminalObj] == true
-    )
+    if terminalObj == nil then return false end
+    if SN2TransferFlicker.activeTerminals[terminalObj] ~= nil
+        or SN2TransferFlicker.timedTerminals[terminalObj] ~= nil
+    then
+        return true
+    end
+    if type(terminalObj) ~= "string" and terminalObj.getModData then
+        local md = terminalObj:getModData()
+        local netId = md and md.sn2NetworkId
+        if netId and (SN2TransferFlicker.activeTerminals[netId] ~= nil
+            or SN2TransferFlicker.timedTerminals[netId] ~= nil)
+        then
+            return true
+        end
+    end
+    return false
 end
 
-function SN2TransferFlicker.isEasterEggActive(terminalObj)
-    return terminalObj ~= nil and SN2TransferFlicker.easterEggTerminals[terminalObj] == true
+function SN2TransferFlicker.start(terminalObj, durationSec, zoneName, isWireless)
+    if not terminalObj or not StorageNetwork2 then return end
+    local now = getTimestampMs()
+    local durMs = math.max(150, math.floor((tonumber(durationSec) or 1.0) * 1000))
+    local z = zoneName or "BOTH"
+    local w = (isWireless == true) or (type(terminalObj) == "string")
+    local prev = SN2TransferFlicker.timedTerminals[terminalObj]
+    local entry
+    if prev then
+        entry = {
+            expireMs = math.max(prev.expireMs or 0, now + durMs),
+            zone = mergeFlickerZone(prev.zone, z),
+            isWireless = (prev.isWireless == true) or w,
+        }
+    else
+        entry = {
+            expireMs = now + durMs,
+            zone = z,
+            isWireless = w,
+        }
+    end
+    SN2TransferFlicker.timedTerminals[terminalObj] = entry
+    ensureFlickerTickHooked()
+    StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, entry.zone, entry.isWireless)
 end
 
-function SN2TransferFlicker.stopEasterEgg(terminalObj)
+function SN2TransferFlicker.stop(terminalObj)
     if not terminalObj then return end
-    SN2TransferFlicker.easterEggTerminals[terminalObj] = nil
+    SN2TransferFlicker.timedTerminals[terminalObj] = nil
     if StorageNetwork2 and not SN2TransferFlicker.activeTerminals[terminalObj] then
-        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "")
+        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "", false)
     end
     unhookFlickerTickIfIdle()
 end
 
-function SN2TransferFlicker.toggleEasterEgg(terminalObj)
-    if not terminalObj or not StorageNetwork2 then return false end
-    if SN2TransferFlicker.isEasterEggActive(terminalObj) then
-        SN2TransferFlicker.stopEasterEgg(terminalObj)
-        return false
-    end
-    SN2TransferFlicker.easterEggTerminals[terminalObj] = true
-    ensureFlickerTickHooked()
-    if not SN2TransferFlicker.activeTerminals[terminalObj] then
-        StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, "EASTER_EGG")
-    end
-    return true
-end
-
 function SN2TransferFlicker.resetAll()
     SN2TransferFlicker.activeTerminals = {}
-    SN2TransferFlicker.easterEggTerminals = {}
+    SN2TransferFlicker.timedTerminals = {}
     if SN2TransferFlicker.tickHooked then
         Events.OnTick.Remove(onSN2FlickerTick)
         SN2TransferFlicker.tickHooked = false
     end
 end
 
-function SN2TransferFlicker.acquire(terminalObj, zoneName)
-    if not terminalObj or type(terminalObj) == "string" or not StorageNetwork2 then return end
+function SN2TransferFlicker.acquire(terminalObj, zoneName, isWireless)
+    if not terminalObj or not StorageNetwork2 then return end
     local z = zoneName or "NORMAL"
-    SN2TransferFlicker.activeTerminals[terminalObj] = z
+    local w = (isWireless == true) or (type(terminalObj) == "string")
+    local prev = SN2TransferFlicker.activeTerminals[terminalObj]
+    SN2TransferFlicker.activeTerminals[terminalObj] = {
+        zone = z,
+        isWireless = w,
+    }
     ensureFlickerTickHooked()
-    StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, z)
+    if prev == nil or prev.zone ~= z or prev.isWireless ~= w then
+        StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, z, w)
+    end
 end
 
 function SN2TransferFlicker.releaseAll(terminalObj)
-    if not terminalObj or type(terminalObj) == "string" then return end
+    if not terminalObj then return end
     SN2TransferFlicker.activeTerminals[terminalObj] = nil
-    if SN2TransferFlicker.easterEggTerminals[terminalObj] == true then
+    local timed = SN2TransferFlicker.timedTerminals[terminalObj]
+    if timed then
         if StorageNetwork2 then
-            StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, "EASTER_EGG")
+            StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, timed.zone, timed.isWireless)
         end
         return
     end
     if StorageNetwork2 then
-        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "")
+        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "", false)
     end
     unhookFlickerTickIfIdle()
 end
 
-function SN2TransferFlicker.releaseIfIdle(character, terminalObj, finishingAction)
-    if not terminalObj then return end
-    local stillQueued = false
-    if character then
-        local q = ISTimedActionQueue.getTimedActionQueue(character)
-        if q and q.queue then
-            for _, act in ipairs(q.queue) do
-                if act ~= finishingAction
-                    and act.terminalObj == terminalObj
-                    and (act.Type == "SN2DepositAction" or act.Type == "SN2WithdrawAction")
-                then
-                    stillQueued = true
-                    break
-                end
+local function hasQueuedSN2Transfer(character, terminalObj, finishingAction)
+    if not character or not terminalObj then return false end
+    local q = ISTimedActionQueue.getTimedActionQueue(character)
+    if q and q.queue then
+        for _, act in ipairs(q.queue) do
+            if act ~= finishingAction
+                and act.terminalObj == terminalObj
+                and (act.Type == "SN2DepositAction" or act.Type == "SN2WithdrawAction")
+            then
+                return true
             end
         end
     end
-    if not stillQueued then
+    return false
+end
+
+function SN2TransferFlicker.releaseIfIdle(character, terminalObj, finishingAction)
+    if not terminalObj then return end
+    if not hasQueuedSN2Transfer(character, terminalObj, finishingAction) then
         SN2TransferFlicker.releaseAll(terminalObj)
     end
 end
@@ -345,8 +417,12 @@ function SN2DepositAction:start()
     end
     self:setActionAnim("Loot")
     self:setOverrideHandModels(nil, nil)
-    self.loopSound = self.character:getEmitter():playSound("RummageInInventory")
-    SN2TransferFlicker.acquire(self.terminalObj, self.zoneName)
+    local now = getTimestampMs()
+    if now - lastTransferLoopSoundMs >= 200 then
+        self.loopSound = self.character:getEmitter():playSound("RummageInInventory")
+        lastTransferLoopSoundMs = now
+    end
+    SN2TransferFlicker.acquire(self.terminalObj, self.zoneName, self.wirelessItem ~= nil or type(self.terminalObj) == "string")
 end
 
 function SN2DepositAction:update()
@@ -379,17 +455,31 @@ end
 
 function SN2DepositAction:forceCancel()
     self:clearBatchJobDelta()
+    ISInventoryPage.renderDirty = true
+    if StorageNetwork2 and StorageNetwork2.saveIfDirty then
+        StorageNetwork2.saveIfDirty()
+    end
     SN2TransferFlicker.releaseIfIdle(self.character, self.terminalObj, self)
 end
 
 function SN2DepositAction:stop()
     self:clearBatchJobDelta()
     self:stopLoopingSound()
+    ISInventoryPage.renderDirty = true
+    if StorageNetwork2 and StorageNetwork2.saveIfDirty then
+        StorageNetwork2.saveIfDirty()
+    end
+    local win = SN2TerminalWindow.instance
+    if win and win:getIsVisible() and win.terminalObj == self.terminalObj then
+        win:refreshData()
+        lastTransferUiMs = getTimestampMs()
+    end
     SN2TransferFlicker.releaseAll(self.terminalObj)
     ISBaseTimedAction.stop(self)
 end
 
 function SN2DepositAction:perform()
+    local perfT0 = (SN2Perf and SN2Perf.enabled) and getTimestampMs() or nil
     self:clearBatchJobDelta()
     self:stopLoopingSound()
 
@@ -421,31 +511,46 @@ function SN2DepositAction:perform()
 
     local batteryEmpty = false
     local termBatteryEmpty = false
-    if deposited > 0 then
-        StorageNetwork2.save()
-        if depositedWeight > 0 then
-            if self.wirelessItem then
-                local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, depositedWeight)
-                if dRes and (dRes.remaining or 0) <= 0.0001 then
-                    batteryEmpty = true
-                end
-            end
-            local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, depositedWeight)
-            if tBatRes and tBatRes.depleted then
-                termBatteryEmpty = true
+    if deposited > 0 and depositedWeight > 0 then
+        if self.wirelessItem then
+            local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, depositedWeight)
+            if dRes and (dRes.remaining or 0) <= 0.0001 then
+                batteryEmpty = true
             end
         end
-        if not isServer() then
-            self.character:getEmitter():playSound("PutItemInBag")
-        end
-        ISInventoryPage.renderDirty = true
-        if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
-            SN2CraftWindow.markInstanceDirty()
+        local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, depositedWeight)
+        if tBatRes and tBatRes.depleted then
+            termBatteryEmpty = true
         end
     end
 
     if lockedReason or rejectedOverweight > 0 or batteryEmpty or termBatteryEmpty then
         cancelPendingSN2Actions(self.character, self.terminalObj, self)
+    end
+
+    local now = getTimestampMs()
+    local stillQueued = hasQueuedSN2Transfer(self.character, self.terminalObj, self)
+
+    if deposited > 0 then
+        if not stillQueued or (now - lastTransferSaveMs >= 1000) then
+            if StorageNetwork2.saveIfDirty then
+                StorageNetwork2.saveIfDirty()
+            else
+                StorageNetwork2.save()
+            end
+            lastTransferSaveMs = now
+        end
+        if not isServer() and (not stillQueued or (now - lastTransferSoundMs >= 120)) then
+            self.character:getEmitter():playSound("PutItemInBag")
+            lastTransferSoundMs = now
+        end
+        if not stillQueued or (now - lastTransferInvDirtyMs >= 180) then
+            ISInventoryPage.renderDirty = true
+            if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+                SN2CraftWindow.markInstanceDirty()
+            end
+            lastTransferInvDirtyMs = now
+        end
     end
 
     local win = SN2TerminalWindow.instance
@@ -465,11 +570,19 @@ function SN2DepositAction:perform()
         elseif deposited > 0 then
             win.statusMessage = getText("UI_SN2_DepositDone", tostring(deposited))
         end
-        win:refreshData()
+        if not stillQueued or (now - lastTransferUiMs >= 180) then
+            win:refreshData()
+            lastTransferUiMs = now
+        end
     end
 
-    SN2TransferFlicker.releaseIfIdle(self.character, self.terminalObj, self)
+    if not stillQueued then
+        SN2TransferFlicker.releaseAll(self.terminalObj)
+    end
     ISBaseTimedAction.perform(self)
+    if perfT0 then
+        SN2Perf.record("transferPerform", getTimestampMs() - perfT0)
+    end
 end
 
 function SN2DepositAction:new(character, terminalObj, zoneName, itemBatch, maxTime, wirelessItem)
@@ -514,8 +627,12 @@ function SN2WithdrawAction:start()
     end
     self:setActionAnim("Loot")
     self:setOverrideHandModels(nil, nil)
-    self.loopSound = self.character:getEmitter():playSound("RummageInInventory")
-    SN2TransferFlicker.acquire(self.terminalObj, self.zoneName)
+    local now = getTimestampMs()
+    if now - lastTransferLoopSoundMs >= 200 then
+        self.loopSound = self.character:getEmitter():playSound("RummageInInventory")
+        lastTransferLoopSoundMs = now
+    end
+    SN2TransferFlicker.acquire(self.terminalObj, self.zoneName, self.wirelessItem ~= nil or type(self.terminalObj) == "string")
 end
 
 function SN2WithdrawAction:update()
@@ -533,16 +650,30 @@ function SN2WithdrawAction:stopLoopingSound()
 end
 
 function SN2WithdrawAction:forceCancel()
+    ISInventoryPage.renderDirty = true
+    if StorageNetwork2 and StorageNetwork2.saveIfDirty then
+        StorageNetwork2.saveIfDirty()
+    end
     SN2TransferFlicker.releaseIfIdle(self.character, self.terminalObj, self)
 end
 
 function SN2WithdrawAction:stop()
     self:stopLoopingSound()
+    ISInventoryPage.renderDirty = true
+    if StorageNetwork2 and StorageNetwork2.saveIfDirty then
+        StorageNetwork2.saveIfDirty()
+    end
+    local win = SN2TerminalWindow.instance
+    if win and win:getIsVisible() and win.terminalObj == self.terminalObj then
+        win:refreshData()
+        lastTransferUiMs = getTimestampMs()
+    end
     SN2TransferFlicker.releaseAll(self.terminalObj)
     ISBaseTimedAction.stop(self)
 end
 
 function SN2WithdrawAction:perform()
+    local perfT0 = (SN2Perf and SN2Perf.enabled) and getTimestampMs() or nil
     self:stopLoopingSound()
 
     local inv = self.character:getInventory()
@@ -553,30 +684,44 @@ function SN2WithdrawAction:perform()
 
     local batteryEmpty = false
     local termBatteryEmpty = false
-    if w > 0 then
-        if (res.withdrawnWeight or 0) > 0 then
-            if self.wirelessItem then
-                local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, res.withdrawnWeight)
-                if dRes and (dRes.remaining or 0) <= 0.0001 then
-                    batteryEmpty = true
-                end
-            end
-            local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, res.withdrawnWeight)
-            if tBatRes and tBatRes.depleted then
-                termBatteryEmpty = true
+    if w > 0 and (res.withdrawnWeight or 0) > 0 then
+        if self.wirelessItem then
+            local dRes = StorageNetwork2.drainWirelessBattery(self.wirelessItem, res.withdrawnWeight)
+            if dRes and (dRes.remaining or 0) <= 0.0001 then
+                batteryEmpty = true
             end
         end
-        if not isServer() then
-            self.character:getEmitter():playSound("PutItemInBag")
-        end
-        ISInventoryPage.renderDirty = true
-        if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
-            SN2CraftWindow.markInstanceDirty()
+        local tBatRes = StorageNetwork2.drainTerminalBackupBattery(self.terminalObj, res.withdrawnWeight)
+        if tBatRes and tBatRes.depleted then
+            termBatteryEmpty = true
         end
     end
 
     if batteryEmpty or termBatteryEmpty then
         cancelPendingSN2Actions(self.character, self.terminalObj, self)
+    end
+
+    local now = getTimestampMs()
+    local stillQueued = hasQueuedSN2Transfer(self.character, self.terminalObj, self)
+
+    if w > 0 then
+        if not stillQueued or (now - lastTransferSaveMs >= 1000) then
+            if StorageNetwork2.saveIfDirty then
+                StorageNetwork2.saveIfDirty()
+            end
+            lastTransferSaveMs = now
+        end
+        if not isServer() and (not stillQueued or (now - lastTransferSoundMs >= 120)) then
+            self.character:getEmitter():playSound("PutItemInBag")
+            lastTransferSoundMs = now
+        end
+        if not stillQueued or (now - lastTransferInvDirtyMs >= 180) then
+            ISInventoryPage.renderDirty = true
+            if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+                SN2CraftWindow.markInstanceDirty()
+            end
+            lastTransferInvDirtyMs = now
+        end
     end
 
     local win = SN2TerminalWindow.instance
@@ -591,11 +736,19 @@ function SN2WithdrawAction:perform()
         elseif w > 0 then
             win.statusMessage = getText("UI_SN2_WithdrawDone", tostring(w), tostring(rem), string.format("%.2f", ms))
         end
-        win:refreshData()
+        if not stillQueued or (now - lastTransferUiMs >= 180) then
+            win:refreshData()
+            lastTransferUiMs = now
+        end
     end
 
-    SN2TransferFlicker.releaseIfIdle(self.character, self.terminalObj, self)
+    if not stillQueued then
+        SN2TransferFlicker.releaseAll(self.terminalObj)
+    end
     ISBaseTimedAction.perform(self)
+    if perfT0 then
+        SN2Perf.record("transferPerform", getTimestampMs() - perfT0)
+    end
 end
 
 function SN2WithdrawAction:new(character, terminalObj, zoneName, bucketKey, batchCount, maxTime, wirelessItem)

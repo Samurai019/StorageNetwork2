@@ -307,7 +307,12 @@ function SN2CraftStepPrepareAction:start()
     if self.plan and self.plan.ok and math.floor(self.plan.totalToWithdraw or 0) > 0 then
         self:setActionAnim("Loot")
         if SN2TransferFlicker and SN2TransferFlicker.start and self.session.terminalObj then
-            SN2TransferFlicker.start(self.session.terminalObj, math.max(1.2, self.maxTime / 30.0))
+            SN2TransferFlicker.start(
+                self.session.terminalObj,
+                math.max(1.2, self.maxTime / 30.0),
+                "BOTH",
+                self.session.wirelessItem ~= nil
+            )
         end
     end
 end
@@ -410,7 +415,12 @@ function SN2CraftReturnToolsAction:start()
     self:setActionAnim("Loot")
     if self.session and self.session.terminalObj and SN2TransferFlicker and SN2TransferFlicker.start then
         if #(self.session.borrowedFromVault or {}) > 0 then
-            SN2TransferFlicker.start(self.session.terminalObj, math.max(1.0, self.maxTime / 30.0))
+            SN2TransferFlicker.start(
+                self.session.terminalObj,
+                math.max(1.0, self.maxTime / 30.0),
+                "BOTH",
+                self.session.wirelessItem ~= nil
+            )
         end
     end
 end
@@ -1285,7 +1295,7 @@ function SN2CraftWindow.onSingleCraftFinished(session, action, logic)
             StorageNetwork2.drainTerminalBackupBattery(session.terminalObj, depositedWeight)
         end
         if depositedCount > 0 and SN2TransferFlicker and SN2TransferFlicker.start then
-            SN2TransferFlicker.start(session.terminalObj, 1.0)
+            SN2TransferFlicker.start(session.terminalObj, 1.0, "BOTH", session.wirelessItem ~= nil)
         end
     end
 

@@ -543,9 +543,6 @@ local function removeDeviceObject(player, devObj)
         if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
             SN2WorkbenchJobManager.stopJob(devObj, nil)
         end
-        if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
-            SN2TransferFlicker.stopEasterEgg(devObj)
-        end
         if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == devObj then
             SN2TerminalWindow.instance:close()
         end
@@ -685,9 +682,6 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
                 SN2WorkbenchJobManager.stopJob(_object, nil)
             end
-            if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
-                SN2TransferFlicker.stopEasterEgg(_object)
-            end
             if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
                 SN2TerminalWindow.instance:close()
             end
@@ -790,9 +784,6 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             trackedTerminals[_object] = nil
             if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
                 SN2WorkbenchJobManager.stopJob(_object, nil)
-            end
-            if SN2TransferFlicker and SN2TransferFlicker.stopEasterEgg then
-                SN2TransferFlicker.stopEasterEgg(_object)
             end
             if SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == _object then
                 SN2TerminalWindow.instance:close()
@@ -1271,14 +1262,6 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
         subMenu:addOption(getText("UI_SN2_CtxSpawnItems"), player, function(p)
             spawnTestItemsToPlayer(p)
         end)
-
-        if solidObj and solidType == "TERMINAL" and SN2TransferFlicker then
-            local eggOn = SN2TransferFlicker.isEasterEggActive(solidObj)
-            local eggLabel = eggOn and getText("UI_SN2_CtxStopRandomFlicker") or getText("UI_SN2_CtxStartRandomFlicker")
-            subMenu:addOption(eggLabel, solidObj, function(obj)
-                SN2TransferFlicker.toggleEasterEgg(obj)
-            end)
-        end
 
         if targetSq then
             subMenu:addOption(getText("UI_SN2_CtxPlaceTerminal"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "TERMINAL") end)

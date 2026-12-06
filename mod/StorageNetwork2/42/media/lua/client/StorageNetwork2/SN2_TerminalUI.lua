@@ -5,6 +5,7 @@ require "ISUI/ISComboBox"
 require "ISUI/ISPanel"
 require "ISUI/ISModalDialog"
 require "StorageNetwork2/SN2_UpgradeUI"
+require "StorageNetwork2/SN2_PerfUI"
 require "StorageNetwork2/SN2_TransferAction"
 require "StorageNetwork2/SN2_CraftUI"
 
@@ -783,6 +784,10 @@ function SN2TerminalWindow:createChildren()
     self.upgradeBtn:initialise()
     self:addChild(self.upgradeBtn)
 
+    self.perfBtn = ISButton:new(150, 440, 74, ctrlH, sn2Text("UI_SN2_PerfBtn"), self, SN2TerminalWindow.onOpenPerf)
+    self.perfBtn:initialise()
+    self:addChild(self.perfBtn)
+
     local withdrawSpecs = {
         { textKey = "UI_SN2_Withdraw1",   qty = 1 },
         { textKey = "UI_SN2_Withdraw5",   qty = 5 },
@@ -898,9 +903,41 @@ function SN2TerminalWindow:toggleCraftPanel()
     self:saveWindowLayout()
 end
 
+function SN2TerminalWindow:ensureButtonWidthCache()
+    if self._btnWidthCache then
+        return self._btnWidthCache
+    end
+    local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
+    local wOpen = measureW(sn2Text("UI_SN2_OpenCraftBtn"))
+    local wClose = measureW(sn2Text("UI_SN2_CloseCraftBtn"))
+    local c = {
+        tabNormalW = math.max(120, measureW(sn2Text("UI_SN2_TabNormal")) + 32),
+        tabFridgeW = math.max(120, measureW(sn2Text("UI_SN2_TabFridge")) + 32),
+        craftW = math.max(115, math.max(wOpen, wClose) + 26),
+        orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18),
+        sortW = math.max(96, measureW(sortSample) + 20),
+        clearW = math.max(54, measureW(sn2Text("UI_SN2_Clear")) + 18),
+        prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18),
+        nextW = math.max(60, measureW(sn2Text("UI_SN2_NextPage")) + 18),
+        upgW = math.max(84, measureW(sn2Text("UI_SN2_NetworkStatusBtn")) + 20),
+        perfW = math.max(66, measureW(sn2Text("UI_SN2_PerfBtn")) + 18),
+        refW = math.max(58, measureW(sn2Text("UI_SN2_Refresh")) + 18),
+        delW = math.max(82, measureW(sn2Text("UI_SN2_DeleteSelected")) + 22),
+    }
+    if self.withdrawButtons then
+        for i = 1, #self.withdrawButtons do
+            local entry = self.withdrawButtons[i]
+            entry.cachedW = math.max(56, measureW(entry.label) + 18)
+        end
+    end
+    self._btnWidthCache = c
+    return c
+end
+
 function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     if not self.listPanel then return end
 
+    local bw = self:ensureButtonWidthCache()
     local pad = 12
     local gap = 8
     local fontH = getFontH(UIFont.Small)
@@ -921,8 +958,8 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     end
 
     -- Zone Tab Row
-    local tabNormalW = math.max(120, measureW(sn2Text("UI_SN2_TabNormal")) + 32)
-    local tabFridgeW = math.max(120, measureW(sn2Text("UI_SN2_TabFridge")) + 32)
+    local tabNormalW = bw.tabNormalW
+    local tabFridgeW = bw.tabFridgeW
     self.tabNormalBtn:setX(pad)
     self.tabNormalBtn:setY(tabY)
     self.tabNormalBtn:setWidth(tabNormalW)
@@ -934,9 +971,7 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.tabFridgeBtn:setHeight(ctrlH)
 
     if self.openCraftBtn then
-        local wOpen = measureW(sn2Text("UI_SN2_OpenCraftBtn"))
-        local wClose = measureW(sn2Text("UI_SN2_CloseCraftBtn"))
-        local craftW = math.max(115, math.max(wOpen, wClose) + 26)
+        local craftW = bw.craftW
         self.openCraftBtn:setX(storageW - pad - craftW)
         self.openCraftBtn:setY(tabY)
         self.openCraftBtn:setWidth(craftW)
@@ -946,11 +981,10 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local topY = tabY + ctrlH + 8
 
     -- Search & Filter Row
-    local orderW = math.max(60, math.max(measureW(sn2Text("UI_SN2_OrderAsc")), measureW(sn2Text("UI_SN2_OrderDesc"))) + 18)
-    local sortSample = sn2Text("UI_SN2_SortPrefix", sn2Text("UI_SN2_Sort_CATEGORY"))
-    local sortW = math.max(96, measureW(sortSample) + 20)
+    local orderW = bw.orderW
+    local sortW = bw.sortW
     local catW = math.min(200, math.max(125, math.floor(storageW * 0.21)))
-    local clearW = math.max(54, measureW(sn2Text("UI_SN2_Clear")) + 18)
+    local clearW = bw.clearW
 
     local orderX = storageW - pad - orderW
     local sortX = orderX - gap - sortW
@@ -992,14 +1026,14 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
 
     -- Action Row 1: Prev, Next, Page label (left) + Refresh, Upgrade Info (right)
     local bx = pad
-    local prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18)
+    local prevW = bw.prevW
     self.prevBtn:setX(bx)
     self.prevBtn:setY(actionRow1Y)
     self.prevBtn:setWidth(prevW)
     self.prevBtn:setHeight(ctrlH)
     bx = bx + prevW + gap
 
-    local nextW = math.max(60, measureW(sn2Text("UI_SN2_NextPage")) + 18)
+    local nextW = bw.nextW
     self.nextBtn:setX(bx)
     self.nextBtn:setY(actionRow1Y)
     self.nextBtn:setWidth(nextW)
@@ -1009,15 +1043,24 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.pageLabelX = bx
     self.pageLabelY = actionRow1Y + math.floor((ctrlH - fontH) / 2)
 
-    local upgW = math.max(84, measureW(sn2Text("UI_SN2_NetworkStatusBtn")) + 20)
+    local upgW = bw.upgW
     local upgX = storageW - pad - upgW
     self.upgradeBtn:setX(upgX)
     self.upgradeBtn:setY(actionRow1Y)
     self.upgradeBtn:setWidth(upgW)
     self.upgradeBtn:setHeight(ctrlH)
 
-    local refW = math.max(58, measureW(sn2Text("UI_SN2_Refresh")) + 18)
-    local refX = upgX - gap - refW
+    local perfW = bw.perfW
+    local perfX = upgX - gap - perfW
+    if self.perfBtn then
+        self.perfBtn:setX(perfX)
+        self.perfBtn:setY(actionRow1Y)
+        self.perfBtn:setWidth(perfW)
+        self.perfBtn:setHeight(ctrlH)
+    end
+
+    local refW = bw.refW
+    local refX = perfX - gap - refW
     self.refreshBtn:setX(refX)
     self.refreshBtn:setY(actionRow1Y)
     self.refreshBtn:setWidth(refW)
@@ -1029,16 +1072,16 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     local wx = pad
     for i = 1, #self.withdrawButtons do
         local entry = self.withdrawButtons[i]
-        local bw = math.max(56, measureW(entry.label) + 18)
+        local wBtnW = entry.cachedW or math.max(56, measureW(entry.label) + 18)
         entry.btn:setX(wx)
         entry.btn:setY(actionRow2Y)
-        entry.btn:setWidth(bw)
+        entry.btn:setWidth(wBtnW)
         entry.btn:setHeight(ctrlH)
-        wx = wx + bw + gap
+        wx = wx + wBtnW + gap
     end
 
     if self.deleteBtn then
-        local delW = math.max(82, measureW(sn2Text("UI_SN2_DeleteSelected")) + 22)
+        local delW = bw.delW
         self.deleteBtn:setX(storageW - pad - delW)
         self.deleteBtn:setY(actionRow2Y)
         self.deleteBtn:setWidth(delW)
@@ -1047,11 +1090,15 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
 
     local listY = topY + ctrlH + 10
     local listH = math.max(rowH * 4, actionRow1Y - listY - 10)
+    local newListW = storageW - pad * 2
+    local listWChanged = (self.listPanel:getWidth() ~= newListW)
     self.listPanel:setX(pad)
     self.listPanel:setY(listY)
-    self.listPanel:setWidth(storageW - pad * 2)
+    self.listPanel:setWidth(newListW)
     self.listPanel:setHeight(listH)
-    self.listPanel:invalidateFittedText()
+    if listWChanged then
+        self.listPanel:invalidateFittedText()
+    end
 
     -- Draggable center splitter + Embedded Crafting Panel on right side when expanded
     if self.splitHandle then
@@ -1088,12 +1135,18 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     if newPageSize ~= self.pageSize then
         self.pageSize = newPageSize
         if refreshIfPageChanged then
-            self:refreshData()
+            self.pendingPageRefreshAtMs = getTimestampMs() + 120
         end
     end
+
+    self._lastLayoutW = self.width
+    self._lastLayoutH = self.height
+    self._lastLayoutStorageW = storageW
+    self._lastLayoutCraftExpanded = (self.craftExpanded == true)
 end
 
 function SN2TerminalWindow:onResize()
+    local perfT0 = (SN2Perf and SN2Perf.enabled) and getTimestampMs() or nil
     ISCollapsableWindow.onResize(self)
     if self.craftExpanded then
         local maxLeft = math.max(MIN_STORAGE_W, self.width - DIVIDER_W - MIN_CRAFT_W)
@@ -1102,12 +1155,41 @@ function SN2TerminalWindow:onResize()
     else
         self.storagePaneW = math.max(MIN_STORAGE_W, self.width)
     end
-    self:layoutChildren(true)
-    self:saveWindowLayout()
+
+    local expanded = (self.craftExpanded == true)
+    if self.width == self._lastLayoutW
+        and self.height == self._lastLayoutH
+        and self.storagePaneW == self._lastLayoutStorageW
+        and expanded == self._lastLayoutCraftExpanded
+    then
+        if perfT0 then
+            SN2Perf.record("uiResize", getTimestampMs() - perfT0)
+        end
+        return
+    end
+
+    local now = getTimestampMs()
+    if now - (self._lastResizeLayoutMs or 0) >= 33 then
+        self._lastResizeLayoutMs = now
+        self.pendingLayoutAtMs = nil
+        self:layoutChildren(true)
+    else
+        self.pendingLayoutAtMs = now + 33
+    end
+    self.pendingLayoutSaveAtMs = now + 250
+    if perfT0 then
+        SN2Perf.record("uiResize", getTimestampMs() - perfT0)
+    end
 end
 
 function SN2TerminalWindow:onOpenUpgrades()
     SN2UpgradeWindow.openOrFocus(self.playerNum, self.terminalObj)
+end
+
+function SN2TerminalWindow:onOpenPerf()
+    if SN2PerfWindow and SN2PerfWindow.openOrFocus then
+        SN2PerfWindow.openOrFocus(self.playerNum)
+    end
 end
 
 function SN2TerminalWindow:updateTitleBar()
@@ -1247,6 +1329,19 @@ function SN2TerminalWindow:update()
     end
 
     local now = getTimestampMs()
+    if self.pendingLayoutAtMs and now >= self.pendingLayoutAtMs then
+        self.pendingLayoutAtMs = nil
+        self._lastResizeLayoutMs = now
+        self:layoutChildren(true)
+    end
+    if self.pendingPageRefreshAtMs and now >= self.pendingPageRefreshAtMs then
+        self.pendingPageRefreshAtMs = nil
+        self:refreshData()
+    end
+    if self.pendingLayoutSaveAtMs and now >= self.pendingLayoutSaveAtMs then
+        self.pendingLayoutSaveAtMs = nil
+        self:saveWindowLayout()
+    end
     if now - self.lastGuardCheckMs >= 500 then
         self.lastGuardCheckMs = now
         self:checkTerminalGuard()
@@ -1272,11 +1367,15 @@ function SN2TerminalWindow:render()
 end
 
 function SN2TerminalWindow:refreshData()
+    local perfT0 = (SN2Perf and SN2Perf.enabled) and getTimestampMs() or nil
     if not StorageNetwork2 or not self.terminalObj then
         self.currentItems = {}
         self.cachedStatsLine = ""
         self.cachedPageLine = ""
         self.statusMessage = sn2Text("UI_SN2_NoBackend")
+        if perfT0 then
+            SN2Perf.record("uiRefresh", getTimestampMs() - perfT0)
+        end
         return
     end
 
@@ -1293,7 +1392,12 @@ function SN2TerminalWindow:refreshData()
         pageSize
     )
 
-    if not res then return end
+    if not res then
+        if perfT0 then
+            SN2Perf.record("uiRefresh", getTimestampMs() - perfT0)
+        end
+        return
+    end
 
     self.totalMatched = math.floor(res.totalMatched or 0)
     self.totalTypes = math.floor(res.totalTypes or 0)
@@ -1392,6 +1496,9 @@ function SN2TerminalWindow:refreshData()
     end
     if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
         SN2CraftWindow.markInstanceDirty()
+    end
+    if perfT0 then
+        SN2Perf.record("uiRefresh", getTimestampMs() - perfT0)
     end
 end
 

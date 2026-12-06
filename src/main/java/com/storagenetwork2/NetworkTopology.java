@@ -12,6 +12,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -37,7 +38,36 @@ public final class NetworkTopology {
     };
 
     private record SquareKey(int x, int y, int z) {}
+
+    private static final long TRANSFER_CACHE_TTL_MS = 500L;
+    private static final long TOPOLOGY_CACHE_TTL_MS = 250L;
+
+    private static final class DeviceBurstState {
+        int blueTicksLeft;
+        int blinksLeftInBurst;
+        boolean currentlyOff;
+        String lastAppliedLight;
+    }
+
+    private static final class ActiveTransferCache {
+        long expiresAtMs;
+        String zoneName;
+        boolean includeWireless;
+        String steadyMode;
+        boolean unavailable;
+        List<DeviceRef> targets;
+    }
+
+    private static final class CachedTopology {
+        long expiresAtMs;
+        TopologyInfo info;
+    }
+
     private static final Map<SquareKey, IsoLightSource> WORKBENCH_LIGHTS = new HashMap<>();
+    private static final Map<IsoObject, DeviceBurstState> TRANSFER_BURST_STATES = new IdentityHashMap<>();
+    private static final Map<SquareKey, ActiveTransferCache> ACTIVE_TRANSFER_CACHES = new HashMap<>();
+    private static final Map<SquareKey, CachedTopology> TOPOLOGY_SCAN_CACHES = new HashMap<>();
+    private static final Set<SquareKey> WORKING_WORKBENCH_SQUARES = new HashSet<>();
 
     private NetworkTopology() {}
 
@@ -215,6 +245,14 @@ public final class NetworkTopology {
 
     public static synchronized void clearAllWorkbenchLights() {
         WORKBENCH_LIGHTS.clear();
+        TRANSFER_BURST_STATES.clear();
+        ACTIVE_TRANSFER_CACHES.clear();
+        TOPOLOGY_SCAN_CACHES.clear();
+        WORKING_WORKBENCH_SQUARES.clear();
+    }
+
+    public static void invalidateTopologyCache() {
+        TOPOLOGY_SCAN_CACHES.clear();
     }
 
     public static synchronized void removeWorkbenchLightAtSquare(IsoGridSquare sq) {
@@ -358,7 +396,37 @@ public final class NetworkTopology {
         return mask;
     }
 
+    public static TopologyInfo scanFromSquareCached(IsoGridSquare startSq, NetworkVaultManager vaultMgr) {
+        if (startSq == null) {
+            return new TopologyInfo();
+        }
+        SquareKey key = new SquareKey(startSq.getX(), startSq.getY(), startSq.getZ());
+        long now = System.currentTimeMillis();
+        CachedTopology cached = TOPOLOGY_SCAN_CACHES.get(key);
+        if (cached != null && now < cached.expiresAtMs && cached.info != null) {
+            SN2PerfMonitor.recordCount("bfsCacheHit");
+            return cached.info;
+        }
+        TopologyInfo info = scanFromSquare(startSq, vaultMgr);
+        CachedTopology next = new CachedTopology();
+        next.expiresAtMs = now + TOPOLOGY_CACHE_TTL_MS;
+        next.info = info;
+        TOPOLOGY_SCAN_CACHES.put(key, next);
+        return info;
+    }
+
     public static TopologyInfo scanFromSquare(IsoGridSquare startSq, NetworkVaultManager vaultMgr) {
+        long t0 = SN2PerfMonitor.isEnabled() ? System.nanoTime() : 0L;
+        try {
+            return scanFromSquareInternal(startSq, vaultMgr);
+        } finally {
+            if (t0 != 0L) {
+                SN2PerfMonitor.recordDuration("bfsScan", System.nanoTime() - t0);
+            }
+        }
+    }
+
+    private static TopologyInfo scanFromSquareInternal(IsoGridSquare startSq, NetworkVaultManager vaultMgr) {
         TopologyInfo info = new TopologyInfo();
         if (startSq == null) {
             return info;
@@ -494,6 +562,8 @@ public final class NetworkTopology {
     }
 
     public static TopologyInfo refreshComponentVisuals(IsoGridSquare sq, NetworkVaultManager vaultMgr) {
+        ACTIVE_TRANSFER_CACHES.clear();
+        TOPOLOGY_SCAN_CACHES.clear();
         TopologyInfo info = scanFromSquare(sq, vaultMgr);
         String lightMode = resolveSteadyLightMode(info, vaultMgr);
         for (DeviceRef dev : info.allDevices) {
@@ -519,6 +589,8 @@ public final class NetworkTopology {
      */
     public static void refreshNeighborhood(IsoGridSquare centerSq, NetworkVaultManager vaultMgr) {
         if (centerSq == null) return;
+        ACTIVE_TRANSFER_CACHES.clear();
+        TOPOLOGY_SCAN_CACHES.clear();
         Set<IsoGridSquare> processed = new HashSet<>();
 
         if (!hasWorkbenchOnSquare(centerSq)) {
@@ -550,6 +622,18 @@ public final class NetworkTopology {
         }
     }
 
+    private static void restoreWorkbenchVisuals(TopologyInfo info, String steadyMode) {
+        for (DeviceRef dev : info.workbenches) {
+            if (dev.square == null) continue;
+            WORKING_WORKBENCH_SQUARES.remove(new SquareKey(dev.square.getX(), dev.square.getY(), dev.square.getZ()));
+            boolean wbPowered = !info.terminals.isEmpty()
+                    ? info.powered
+                    : (!SN2SandboxConfig.isPowerRequired() || squareHasPower(dev.square));
+            DeviceSpriteRegistry.applyWorkbenchVisual(dev.object, dev.dir, dev.half, 0, steadyMode, true);
+            syncWorkbenchLight(dev.square, wbPowered);
+        }
+    }
+
     public static void setWorkbenchWorkingAnimation(
             IsoObject terminalObj,
             boolean active,
@@ -560,50 +644,78 @@ public final class NetworkTopology {
         IsoGridSquare sq = terminalObj.getSquare();
         if (sq == null) return;
 
-        if (!active) {
-            refreshComponentVisuals(sq, vaultMgr);
-            return;
-        }
+        long t0 = SN2PerfMonitor.isEnabled() ? System.nanoTime() : 0L;
+        try {
+            TopologyInfo info = scanFromSquare(sq, vaultMgr);
+            String steadyMode = resolveSteadyLightMode(info, vaultMgr);
+            if (!active || info.conflict || !info.powered || info.hostTerminal == null || info.workbenches.isEmpty()) {
+                restoreWorkbenchVisuals(info, steadyMode);
+                return;
+            }
 
-        TopologyInfo info = scanFromSquare(sq, vaultMgr);
-        String steadyMode = resolveSteadyLightMode(info, vaultMgr);
-        if (info.conflict || !info.powered || info.hostTerminal == null || info.workbenches.isEmpty()) {
-            refreshComponentVisuals(sq, vaultMgr);
-            return;
-        }
-
-        int frame = ((Math.max(1, frameIndex) - 1) % 3) + 1;
-        String benchLed = (frame % 2 == 1)
-                ? DeviceSpriteRegistry.LIGHT_BLUE_BRIGHT
-                : DeviceSpriteRegistry.LIGHT_BLUE_DIM;
-
-        for (DeviceRef dev : info.allDevices) {
-            if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type)) {
-                DeviceSpriteRegistry.applyWorkbenchVisual(dev.object, dev.dir, dev.half, frame, benchLed, false);
+            int frame = ((Math.max(1, frameIndex) - 1) % 3) + 1;
+            for (DeviceRef dev : info.workbenches) {
+                if (dev.square == null) continue;
+                WORKING_WORKBENCH_SQUARES.add(new SquareKey(dev.square.getX(), dev.square.getY(), dev.square.getZ()));
+                DeviceSpriteRegistry.applyWorkbenchVisual(
+                        dev.object,
+                        dev.dir,
+                        dev.half,
+                        frame,
+                        DeviceSpriteRegistry.LIGHT_BLUE_BRIGHT,
+                        false
+                );
                 syncWorkbenchLight(dev.square, true);
-            } else {
-                int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
-                        ? computeCableMask(dev.square)
-                        : 0;
-                DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, steadyMode);
+            }
+        } finally {
+            if (t0 != 0L) {
+                SN2PerfMonitor.recordDuration("workbenchAnim", System.nanoTime() - t0);
             }
         }
     }
 
-    public static void pulseTransferLights(IsoObject terminalObj, boolean active, String zoneName, NetworkVaultManager vaultMgr) {
+    public static void pulseTransferLights(
+            IsoObject terminalObj,
+            boolean active,
+            String zoneName,
+            boolean includeWireless,
+            NetworkVaultManager vaultMgr
+    ) {
         if (terminalObj == null) return;
         IsoGridSquare sq = terminalObj.getSquare();
         if (sq == null) return;
 
-        if (!active) {
-            refreshComponentVisuals(sq, vaultMgr);
-            return;
+        long t0 = SN2PerfMonitor.isEnabled() ? System.nanoTime() : 0L;
+        try {
+            pulseTransferLightsInternal(terminalObj, sq, active, zoneName, includeWireless, vaultMgr);
+        } finally {
+            if (t0 != 0L) {
+                SN2PerfMonitor.recordDuration("ledPulse", System.nanoTime() - t0);
+            }
         }
+    }
 
-        TopologyInfo info = scanFromSquare(sq, vaultMgr);
-        String steadyMode = resolveSteadyLightMode(info, vaultMgr);
-        if (info.conflict || !info.powered || info.hostTerminal == null) {
+    private static void pulseTransferLightsInternal(
+            IsoObject terminalObj,
+            IsoGridSquare sq,
+            boolean active,
+            String zoneName,
+            boolean includeWireless,
+            NetworkVaultManager vaultMgr
+    ) {
+
+        SquareKey termKey = new SquareKey(sq.getX(), sq.getY(), sq.getZ());
+        if (!active) {
+            ACTIVE_TRANSFER_CACHES.remove(termKey);
+            TopologyInfo info = scanFromSquare(sq, vaultMgr);
+            String steadyMode = resolveSteadyLightMode(info, vaultMgr);
             for (DeviceRef dev : info.allDevices) {
+                if (dev.square == null) continue;
+                SquareKey key = new SquareKey(dev.square.getX(), dev.square.getY(), dev.square.getZ());
+                TRANSFER_BURST_STATES.remove(dev.object);
+                if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type) && WORKING_WORKBENCH_SQUARES.contains(key)) {
+                    continue;
+                }
                 int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
                         ? computeCableMask(dev.square)
                         : 0;
@@ -612,39 +724,112 @@ public final class NetworkTopology {
             return;
         }
 
-        boolean isEasterEgg = "EASTER_EGG".equalsIgnoreCase(zoneName) || "RANDOM".equalsIgnoreCase(zoneName);
-        if (isEasterEgg) {
-            for (DeviceRef dev : info.allDevices) {
-                int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
-                        ? computeCableMask(dev.square)
-                        : 0;
-                String lightMode = (DeviceSpriteRegistry.TYPE_CRATE.equals(dev.type)
-                        || DeviceSpriteRegistry.TYPE_FRIDGE.equals(dev.type))
-                        ? DeviceSpriteRegistry.LIGHT_RANDOM
-                        : steadyMode;
-                DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, lightMode);
+        long now = System.currentTimeMillis();
+        String zoneKey = (zoneName != null && !zoneName.isEmpty()) ? zoneName : "NORMAL";
+        ActiveTransferCache cache = ACTIVE_TRANSFER_CACHES.get(termKey);
+        if (cache == null
+                || now >= cache.expiresAtMs
+                || cache.includeWireless != includeWireless
+                || !cache.zoneName.equalsIgnoreCase(zoneKey)) {
+            TopologyInfo info = scanFromSquare(sq, vaultMgr);
+            String steadyMode = resolveSteadyLightMode(info, vaultMgr);
+            ActiveTransferCache nextCache = new ActiveTransferCache();
+            nextCache.expiresAtMs = now + TRANSFER_CACHE_TTL_MS;
+            nextCache.zoneName = zoneKey;
+            nextCache.includeWireless = includeWireless;
+            nextCache.steadyMode = steadyMode;
+
+            if (info.conflict || !info.powered || info.hostTerminal == null) {
+                nextCache.unavailable = true;
+                nextCache.targets = List.of();
+                ACTIVE_TRANSFER_CACHES.put(termKey, nextCache);
+                for (DeviceRef dev : info.allDevices) {
+                    if (dev.square == null) continue;
+                    SquareKey key = new SquareKey(dev.square.getX(), dev.square.getY(), dev.square.getZ());
+                    TRANSFER_BURST_STATES.remove(dev.object);
+                    if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type) && WORKING_WORKBENCH_SQUARES.contains(key)) {
+                        continue;
+                    }
+                    int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
+                            ? computeCableMask(dev.square)
+                            : 0;
+                    DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, steadyMode);
+                }
+                return;
             }
+
+            boolean matchCrate = "BOTH".equalsIgnoreCase(zoneKey) || !"FRIDGE".equalsIgnoreCase(zoneKey);
+            boolean matchFridge = "BOTH".equalsIgnoreCase(zoneKey) || "FRIDGE".equalsIgnoreCase(zoneKey);
+            List<DeviceRef> targets = new ArrayList<>();
+            for (DeviceRef dev : info.allDevices) {
+                if (dev.square == null) continue;
+                SquareKey key = new SquareKey(dev.square.getX(), dev.square.getY(), dev.square.getZ());
+                if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type) && WORKING_WORKBENCH_SQUARES.contains(key)) {
+                    continue;
+                }
+                boolean participates = (matchCrate && DeviceSpriteRegistry.TYPE_CRATE.equals(dev.type))
+                        || (matchFridge && DeviceSpriteRegistry.TYPE_FRIDGE.equals(dev.type))
+                        || (includeWireless && DeviceSpriteRegistry.TYPE_WIRELESS_STATION.equals(dev.type));
+                if (participates) {
+                    targets.add(dev);
+                } else if (TRANSFER_BURST_STATES.remove(dev.object) != null) {
+                    int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
+                            ? computeCableMask(dev.square)
+                            : 0;
+                    DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, steadyMode);
+                }
+            }
+            nextCache.unavailable = false;
+            nextCache.targets = targets;
+            ACTIVE_TRANSFER_CACHES.put(termKey, nextCache);
+            cache = nextCache;
+        }
+
+        if (cache.unavailable || cache.targets.isEmpty()) {
             return;
         }
 
-        String targetType = "FRIDGE".equalsIgnoreCase(zoneName)
-                ? DeviceSpriteRegistry.TYPE_FRIDGE
-                : DeviceSpriteRegistry.TYPE_CRATE;
-
+        int targetCount = cache.targets.size();
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        for (DeviceRef dev : info.allDevices) {
-            int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
-                    ? computeCableMask(dev.square)
-                    : 0;
-            String lightMode;
-            if (targetType.equals(dev.type)) {
-                lightMode = (rng.nextInt(100) < 62)
-                        ? DeviceSpriteRegistry.LIGHT_BLUE_BRIGHT
-                        : DeviceSpriteRegistry.LIGHT_BLUE_DIM;
-            } else {
-                lightMode = steadyMode;
+        for (DeviceRef dev : cache.targets) {
+            if (dev.square == null || dev.object == null) continue;
+
+            DeviceBurstState state = TRANSFER_BURST_STATES.get(dev.object);
+            if (state == null) {
+                state = new DeviceBurstState();
+                state.currentlyOff = false;
+                state.blinksLeftInBurst = 0;
+                state.blueTicksLeft = (targetCount <= 1) ? rng.nextInt(4, 14) : rng.nextInt(3, 28);
+                TRANSFER_BURST_STATES.put(dev.object, state);
             }
-            DeviceSpriteRegistry.applyDeviceVisual(dev.object, dev.type, dev.dir, mask, lightMode);
+
+            String lightMode;
+            if (state.currentlyOff) {
+                // Strictly 1 tick dark: always snap straight back to bright blue
+                state.currentlyOff = false;
+                lightMode = DeviceSpriteRegistry.LIGHT_BLUE_BRIGHT;
+                if (state.blinksLeftInBurst <= 0) {
+                    state.blueTicksLeft = (targetCount <= 1) ? rng.nextInt(12, 30) : rng.nextInt(16, 45);
+                }
+            } else if (state.blinksLeftInBurst > 0) {
+                // Fire one crisp 1-tick dark blip
+                state.currentlyOff = true;
+                state.blinksLeftInBurst--;
+                lightMode = DeviceSpriteRegistry.LIGHT_OFF;
+            } else {
+                // Long steady bright blue rest
+                lightMode = DeviceSpriteRegistry.LIGHT_BLUE_BRIGHT;
+                state.blueTicksLeft--;
+                if (state.blueTicksLeft <= 0) {
+                    state.blinksLeftInBurst = rng.nextInt(1, 4); // 1 to 3 rapid blips
+                }
+            }
+
+            if (!lightMode.equals(state.lastAppliedLight)) {
+                DeviceSpriteRegistry.applyOverlayLight(dev.object, dev.type, dev.dir, 0, lightMode);
+                SN2PerfMonitor.recordCount("ledOverlay");
+                state.lastAppliedLight = lightMode;
+            }
         }
     }
 }
