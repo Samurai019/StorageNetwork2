@@ -218,13 +218,6 @@ public final class NetworkVaultManager {
         return snapshots.get(networkId);
     }
 
-    public synchronized void removeSnapshot(String networkId) {
-        if (networkId == null || networkId.isEmpty()) return;
-        if (snapshots.remove(networkId) != null) {
-            managerDirty = true;
-        }
-    }
-
     public synchronized boolean isDirty() {
         if (managerDirty) return true;
         for (StorageVault v : vaults.values()) {
@@ -263,46 +256,54 @@ public final class NetworkVaultManager {
         }
 
         Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-            out.writeInt(MAGIC);
-            out.writeInt(FORMAT_VERSION_V7);
-            out.writeInt(toWrite.size());
-            for (Map.Entry<String, StorageVault> e : toWrite) {
-                out.writeUTF(e.getKey());
-                e.getValue().writeVaultPayload(out);
-            }
-            out.writeInt(snapshots.size());
-            for (Map.Entry<String, NetworkSnapshot> e : snapshots.entrySet()) {
-                NetworkSnapshot s = e.getValue();
-                out.writeUTF(e.getKey());
-                out.writeInt(s.tx);
-                out.writeInt(s.ty);
-                out.writeInt(s.tz);
-                out.writeBoolean(s.hasWirelessStation);
-                out.writeInt(s.wirelessStationCount);
-                out.writeInt(s.crateCount);
-                out.writeInt(s.fridgeCount);
-                out.writeInt(s.incineratorCount);
-                out.writeInt(s.workbenchCount);
-                out.writeInt(s.cableCount);
-                out.writeDouble(s.normalMaxWeight);
-                out.writeDouble(s.fridgeMaxWeight);
-                out.writeBoolean(s.hasIncinerator);
-                out.writeBoolean(s.hasWorkbench);
-                out.writeBoolean(s.conflict);
-                out.writeBoolean(s.lastPowered);
-                out.writeBoolean(s.hadGeneratorPower);
-                out.writeDouble(s.backupBatteryCharge);
-                out.writeDouble(s.backupBatteryCapMult);
-                out.writeUTF(s.backupBatteryName);
-            }
-            out.flush();
-        }
-
         try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicUnsupported) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
+                out.writeInt(MAGIC);
+                out.writeInt(FORMAT_VERSION_V7);
+                out.writeInt(toWrite.size());
+                for (Map.Entry<String, StorageVault> e : toWrite) {
+                    out.writeUTF(e.getKey());
+                    e.getValue().writeVaultPayload(out);
+                }
+                out.writeInt(snapshots.size());
+                for (Map.Entry<String, NetworkSnapshot> e : snapshots.entrySet()) {
+                    NetworkSnapshot s = e.getValue();
+                    out.writeUTF(e.getKey());
+                    out.writeInt(s.tx);
+                    out.writeInt(s.ty);
+                    out.writeInt(s.tz);
+                    out.writeBoolean(s.hasWirelessStation);
+                    out.writeInt(s.wirelessStationCount);
+                    out.writeInt(s.crateCount);
+                    out.writeInt(s.fridgeCount);
+                    out.writeInt(s.incineratorCount);
+                    out.writeInt(s.workbenchCount);
+                    out.writeInt(s.cableCount);
+                    out.writeDouble(s.normalMaxWeight);
+                    out.writeDouble(s.fridgeMaxWeight);
+                    out.writeBoolean(s.hasIncinerator);
+                    out.writeBoolean(s.hasWorkbench);
+                    out.writeBoolean(s.conflict);
+                    out.writeBoolean(s.lastPowered);
+                    out.writeBoolean(s.hadGeneratorPower);
+                    out.writeDouble(s.backupBatteryCharge);
+                    out.writeDouble(s.backupBatteryCapMult);
+                    out.writeUTF(s.backupBatteryName);
+                }
+                out.flush();
+            }
+
+            try {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicUnsupported) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ex) {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException ignored) {
+            }
+            throw ex;
         }
 
         for (StorageVault v : vaults.values()) {
@@ -329,7 +330,12 @@ public final class NetworkVaultManager {
             }
 
             if (version >= FORMAT_VERSION_V5) {
+                // Already migrated save: prevent newly placed terminals from claiming LEGACY_DEFAULT
+                legacyClaimed = true;
                 int count = in.readInt();
+                if (count < 0 || count > 100_000) {
+                    throw new IOException("Corrupt vault count in save: " + count);
+                }
                 for (int i = 0; i < count; i++) {
                     String netId = in.readUTF();
                     StorageVault vault = new StorageVault();
@@ -340,6 +346,9 @@ public final class NetworkVaultManager {
                 }
                 if (version >= FORMAT_VERSION_V6) {
                     int snapCount = in.readInt();
+                    if (snapCount < 0 || snapCount > 100_000) {
+                        throw new IOException("Corrupt snapshot count in save: " + snapCount);
+                    }
                     for (int i = 0; i < snapCount; i++) {
                         String netId = in.readUTF();
                         int tx = in.readInt();

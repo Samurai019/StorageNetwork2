@@ -934,6 +934,27 @@ end
 
 local function onSN2GameStart()
     trackedTerminals = {}
+    if SN2TerminalWindow then
+        SN2TerminalWindow.instance = nil
+    end
+    if SN2UpgradeWindow then
+        SN2UpgradeWindow.instance = nil
+    end
+    if SN2Perf then
+        SN2Perf.enabled = false
+    end
+    if SN2PerfWindow then
+        SN2PerfWindow.instance = nil
+    end
+    if SN2CraftPanel then
+        SN2CraftPanel.instance = nil
+    end
+    if SN2CraftInputPicker then
+        SN2CraftInputPicker.instance = nil
+    end
+    if SN2CraftWindow then
+        SN2CraftWindow.activeSession = nil
+    end
     if SN2WorkbenchJobManager and SN2WorkbenchJobManager.resetAll then
         SN2WorkbenchJobManager.resetAll()
     end
@@ -941,6 +962,9 @@ local function onSN2GameStart()
         SN2TransferFlicker.resetAll()
     end
     if StorageNetwork2 then
+        if StorageNetwork2.setPerfMonitorEnabled then
+            StorageNetwork2.setPerfMonitorEnabled(false)
+        end
         StorageNetwork2.onGameStart()
     else
         print("[StorageNetwork2] WARNING: Java API 'StorageNetwork2' is not available. Is ZombieBuddy active?")

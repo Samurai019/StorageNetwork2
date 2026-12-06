@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * Direct recipe & stock matcher for StorageNetwork2's built-in Terminal Crafting UI.
@@ -91,15 +90,13 @@ public final class CraftEngine {
     private static final class RealItemSlot {
         final InventoryItem item;
         final String fullType;
-        final int containerIndex;
         boolean allocated;
         boolean dirty;
         int remainingUses;
 
-        RealItemSlot(InventoryItem item, String fullType, int containerIndex) {
+        RealItemSlot(InventoryItem item, String fullType) {
             this.item = item;
             this.fullType = fullType;
-            this.containerIndex = containerIndex;
             reset();
         }
 
@@ -167,8 +164,6 @@ public final class CraftEngine {
     private static final class StockIndex {
         final Map<String, List<RealItemSlot>> realByType = new HashMap<>();
         final Map<String, List<VaultBucketSlot>> vaultByType = new HashMap<>();
-        final List<RealItemSlot> allRealSlots = new ArrayList<>();
-        final List<VaultBucketSlot> allVaultSlots = new ArrayList<>();
         final Set<String> availableTypes = new HashSet<>();
 
         final List<RealItemSlot> dirtyReal = new ArrayList<>();
@@ -179,16 +174,13 @@ public final class CraftEngine {
 
             if (realContainersTable != null) {
                 KahluaTableIterator it = realContainersTable.iterator();
-                int cIdx = 0;
                 while (it.advance()) {
                     Object val = it.getValue();
                     if (!(val instanceof ItemContainer container)) {
-                        cIdx++;
                         continue;
                     }
                     ArrayList<InventoryItem> items = container.getItems();
                     if (items == null) {
-                        cIdx++;
                         continue;
                     }
                     for (int i = 0; i < items.size(); i++) {
@@ -196,12 +188,10 @@ public final class CraftEngine {
                         if (item == null) continue;
                         String ft = item.getFullType();
                         if (ft == null || ft.isEmpty()) continue;
-                        RealItemSlot slot = new RealItemSlot(item, ft, cIdx);
-                        idx.allRealSlots.add(slot);
+                        RealItemSlot slot = new RealItemSlot(item, ft);
                         idx.realByType.computeIfAbsent(ft, k -> new ArrayList<>()).add(slot);
                         idx.availableTypes.add(ft);
                     }
-                    cIdx++;
                 }
             }
 
@@ -210,7 +200,6 @@ public final class CraftEngine {
                 for (StorageVault.VaultBucketView b : buckets) {
                     if (b.count <= 0 || b.fullType == null || b.fullType.isEmpty()) continue;
                     VaultBucketSlot vSlot = new VaultBucketSlot(b, coolingActive);
-                    idx.allVaultSlots.add(vSlot);
                     idx.vaultByType.computeIfAbsent(b.fullType, k -> new ArrayList<>()).add(vSlot);
                     idx.availableTypes.add(b.fullType);
                 }
@@ -280,7 +269,6 @@ public final class CraftEngine {
         int havePlayer;
         int haveNormal;
         int haveFridge;
-        int matchedUnits;
         boolean satisfied;
         boolean hasExplicitPref;
         int candidateCount;
@@ -758,7 +746,6 @@ public final class CraftEngine {
                 allMet = false;
             }
             if (ie != null) {
-                ie.matchedUnits = matchedUnits;
                 ie.satisfied = inputOk;
                 String activeType = (prefType != null) ? prefType : firstMatchedType;
                 ie.iconFullType = resolveInputIconType(input, stock, activeType);

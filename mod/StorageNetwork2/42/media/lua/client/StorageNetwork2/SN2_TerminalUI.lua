@@ -245,17 +245,21 @@ function SN2ItemListPanel:prerender()
     y = y + rowH
 
     if #items == 0 then
-        local hintKey
+        local hintText
         if win.networkConflict then
-            hintKey = "UI_SN2_NetworkConflictBanner"
+            hintText = sn2Text("UI_SN2_NetworkConflictBanner")
         elseif isFridge and (win.fridgeMaxWeight or 0) <= 0 then
-            hintKey = "UI_SN2_FridgeLockedHint"
+            local fridgeCap = math.floor((SN2_GetSandboxNumber and SN2_GetSandboxNumber("FridgeCapacity", 40, 10, 10000))
+                    or (SandboxVars and SandboxVars.StorageNetwork2 and SandboxVars.StorageNetwork2.FridgeCapacity) or 40)
+            hintText = sn2Text("UI_SN2_FridgeLockedHint", fridgeCap)
         elseif (not isFridge) and (win.normalMaxWeight or 0) <= 0 then
-            hintKey = "UI_SN2_NormalNoCrateHint"
+            local crateCap = math.floor((SN2_GetSandboxNumber and SN2_GetSandboxNumber("CrateCapacity", 80, 10, 10000))
+                    or (SandboxVars and SandboxVars.StorageNetwork2 and SandboxVars.StorageNetwork2.CrateCapacity) or 80)
+            hintText = sn2Text("UI_SN2_NormalNoCrateHint", crateCap)
         else
-            hintKey = "UI_SN2_EmptyHint"
+            hintText = sn2Text("UI_SN2_EmptyHint")
         end
-        self:drawText(fitTextToWidth(sn2Text(hintKey), self.width - 28, UIFont.Small), 14, y + 14, 0.72, 0.75, 0.80, 1.0, UIFont.Small)
+        self:drawText(fitTextToWidth(hintText, self.width - 28, UIFont.Small), 14, y + 14, 0.72, 0.75, 0.80, 1.0, UIFont.Small)
         return
     end
 
@@ -784,9 +788,12 @@ function SN2TerminalWindow:createChildren()
     self.upgradeBtn:initialise()
     self:addChild(self.upgradeBtn)
 
-    self.perfBtn = ISButton:new(150, 440, 74, ctrlH, sn2Text("UI_SN2_PerfBtn"), self, SN2TerminalWindow.onOpenPerf)
-    self.perfBtn:initialise()
-    self:addChild(self.perfBtn)
+    local isDebug = (isDebugEnabled and isDebugEnabled()) or (getCore and getCore():getDebug())
+    if isDebug then
+        self.perfBtn = ISButton:new(150, 440, 74, ctrlH, sn2Text("UI_SN2_PerfBtn"), self, SN2TerminalWindow.onOpenPerf)
+        self.perfBtn:initialise()
+        self:addChild(self.perfBtn)
+    end
 
     local withdrawSpecs = {
         { textKey = "UI_SN2_Withdraw1",   qty = 1 },
@@ -1051,16 +1058,18 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.upgradeBtn:setHeight(ctrlH)
 
     local perfW = bw.perfW
-    local perfX = upgX - gap - perfW
-    if self.perfBtn then
+    local refW = bw.refW
+    local refX
+    if self.perfBtn and self.perfBtn:getIsVisible() then
+        local perfX = upgX - gap - perfW
         self.perfBtn:setX(perfX)
         self.perfBtn:setY(actionRow1Y)
         self.perfBtn:setWidth(perfW)
         self.perfBtn:setHeight(ctrlH)
+        refX = perfX - gap - refW
+    else
+        refX = upgX - gap - refW
     end
-
-    local refW = bw.refW
-    local refX = perfX - gap - refW
     self.refreshBtn:setX(refX)
     self.refreshBtn:setY(actionRow1Y)
     self.refreshBtn:setWidth(refW)
@@ -1434,6 +1443,12 @@ function SN2TerminalWindow:refreshData()
             self.offset,
             pageSize
         )
+        if not res then
+            if perfT0 then
+                SN2Perf.record("uiRefresh", getTimestampMs() - perfT0)
+            end
+            return
+        end
     end
 
     self.currentItems = {}
@@ -1601,26 +1616,38 @@ function SN2TerminalWindow:onRequestDeleteSelected()
         msg = sn2Text("UI_SN2_DeleteConfirmMany", #keys)
     end
 
+    if self.deleteModal then
+        self.deleteModal:setVisible(false)
+        self.deleteModal:removeFromUIManager()
+        self.deleteModal = nil
+    end
+
+    local targetZone = self.activeZone
     local core = getCore()
     local mw = 420
     local mh = 150
     local mx = math.floor((core:getScreenWidth() - mw) / 2)
     local my = math.floor((core:getScreenHeight() - mh) / 2)
-    local modal = ISModalDialog:new(mx, my, mw, mh, msg, true, self, SN2TerminalWindow.onConfirmDeleteSelected, self.playerNum, keys)
+    local modal = ISModalDialog:new(mx, my, mw, mh, msg, true, self, SN2TerminalWindow.onConfirmDeleteSelected, self.playerNum, keys, targetZone)
     modal:initialise()
     modal:addToUIManager()
     modal:bringToTop()
+    self.deleteModal = modal
 end
 
-function SN2TerminalWindow:onConfirmDeleteSelected(button, keys)
+function SN2TerminalWindow:onConfirmDeleteSelected(button, keys, targetZone)
+    self.deleteModal = nil
     if not button or button.internal ~= "YES" then return end
+    if SN2TerminalWindow.instance ~= self or not self:getIsVisible() then return end
     if not StorageNetwork2 or not self.terminalObj or not keys then return end
+    if not self.hasIncinerator or self.networkConflict then return end
 
+    local zone = targetZone or self.activeZone
     local totalDeleted = 0
     local groupsDeleted = 0
     local totalMs = 0
     for _, key in ipairs(keys) do
-        local res = StorageNetwork2.deleteItems(self.terminalObj, self.activeZone, key, 99999999)
+        local res = StorageNetwork2.deleteItems(self.terminalObj, zone, key, 99999999)
         if res then
             local d = math.floor(res.deleted or 0)
             totalMs = totalMs + (res.elapsedMs or 0)
@@ -1628,7 +1655,9 @@ function SN2TerminalWindow:onConfirmDeleteSelected(button, keys)
                 totalDeleted = totalDeleted + d
                 groupsDeleted = groupsDeleted + 1
             end
-            self.selectedKeys[key] = nil
+            if zone == self.activeZone then
+                self.selectedKeys[key] = nil
+            end
         end
     end
 
@@ -1638,6 +1667,11 @@ end
 
 function SN2TerminalWindow:close()
     self:saveWindowLayout()
+    if self.deleteModal then
+        self.deleteModal:setVisible(false)
+        self.deleteModal:removeFromUIManager()
+        self.deleteModal = nil
+    end
     if SN2UpgradeWindow.instance then
         SN2UpgradeWindow.instance:close()
     end
@@ -1657,16 +1691,27 @@ end
 
 function SN2TerminalWindow.openWithTarget(playerNum, terminalTarget, wirelessItem)
     if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-        SN2TerminalWindow.instance.terminalObj = terminalTarget
-        SN2TerminalWindow.instance.wirelessItem = wirelessItem
-        SN2TerminalWindow.instance.remoteUnloaded = false
-        if SN2TerminalWindow.instance.craftPanel then
-            SN2TerminalWindow.instance.craftPanel.terminalObj = terminalTarget
-            SN2TerminalWindow.instance.craftPanel.wirelessItem = wirelessItem
+        local inst = SN2TerminalWindow.instance
+        if inst.terminalObj ~= terminalTarget or inst.wirelessItem ~= wirelessItem then
+            inst.selectedKeys = {}
+            inst.lastSelectedIndex = nil
+            inst.offset = 0
+            if inst.deleteModal then
+                inst.deleteModal:setVisible(false)
+                inst.deleteModal:removeFromUIManager()
+                inst.deleteModal = nil
+            end
         end
-        SN2TerminalWindow.instance:updateTitleBar()
-        SN2TerminalWindow.instance:refreshData()
-        SN2TerminalWindow.instance:bringToTop()
+        inst.terminalObj = terminalTarget
+        inst.wirelessItem = wirelessItem
+        inst.remoteUnloaded = false
+        if inst.craftPanel then
+            inst.craftPanel.terminalObj = terminalTarget
+            inst.craftPanel.wirelessItem = wirelessItem
+        end
+        inst:updateTitleBar()
+        inst:refreshData()
+        inst:bringToTop()
         if SN2CraftPanel and SN2CraftPanel.markInstanceDirty then
             SN2CraftPanel.markInstanceDirty()
         end

@@ -14,12 +14,13 @@ Usage:
 from __future__ import annotations
 
 from collections import deque
+import os
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 TILE_W = 128
 TILE_H = 256
-BRAIN_DIR = Path(r"C:\Users\Astla\.gemini\antigravity\brain\41e003fe-d538-46f8-8390-0d6aa607797b")
+ART_DIR = Path(os.environ.get("SN2_ART_DIR", Path(__file__).resolve().parent.parent / "scratch"))
 
 
 def remove_white_bg_floodfill(img: Image.Image, thresh: int = 212) -> Image.Image:
@@ -203,7 +204,7 @@ def build_station_assets(raw_path: Path, sprites_dir: Path, tex_dir: Path) -> No
     # Save dark-background verification composite in scratch/
     dark_check = Image.new("RGBA", (TILE_W, TILE_H), (28, 30, 32, 255))
     dark_check = Image.alpha_composite(dark_check, final_base)
-    scratch_dir = BRAIN_DIR / "scratch"
+    scratch_dir = ART_DIR / "scratch"
     scratch_dir.mkdir(parents=True, exist_ok=True)
     dark_check.save(scratch_dir / "wireless_dark_check.png")
 
@@ -291,8 +292,8 @@ def main() -> None:
     sprites_dir = repo_root / "assets" / "sprites"
     tex_dir = repo_root / "mod" / "StorageNetwork2" / "42" / "media" / "textures"
 
-    station_raw = BRAIN_DIR / "wireless_station_raw_v3_1796444615118.jpg"
-    terminal_raw = BRAIN_DIR / "wireless_terminal_raw_1796444570566.jpg"
+    station_raw = ART_DIR / "wireless_station_raw_v3_1796444615118.jpg"
+    terminal_raw = ART_DIR / "wireless_terminal_raw_1796444570566.jpg"
 
     build_station_assets(station_raw, sprites_dir, tex_dir)
     build_handheld_icon(terminal_raw, tex_dir)

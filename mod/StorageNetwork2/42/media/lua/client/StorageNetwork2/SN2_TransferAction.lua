@@ -47,10 +47,6 @@ function SN2_IsWirelessEnabled()
     return SN2_GetSandboxBool("EnableWirelessTerminal", true)
 end
 
-function SN2_GetWirelessBatteryDrainPerKg()
-    return SN2_GetSandboxNumber("WirelessBatteryDrainPerKg", 0.005, 0.0, 0.1)
-end
-
 function SN2_PlayerHasItem(player, item)
     if not player or not item then return false end
     local c = item.getContainer and item:getContainer()
@@ -221,15 +217,6 @@ function SN2TransferFlicker.start(terminalObj, durationSec, zoneName, isWireless
     SN2TransferFlicker.timedTerminals[terminalObj] = entry
     ensureFlickerTickHooked()
     StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, entry.zone, entry.isWireless)
-end
-
-function SN2TransferFlicker.stop(terminalObj)
-    if not terminalObj then return end
-    SN2TransferFlicker.timedTerminals[terminalObj] = nil
-    if StorageNetwork2 and not SN2TransferFlicker.activeTerminals[terminalObj] then
-        StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "", false)
-    end
-    unhookFlickerTickIfIdle()
 end
 
 function SN2TransferFlicker.resetAll()
@@ -455,6 +442,7 @@ end
 
 function SN2DepositAction:forceCancel()
     self:clearBatchJobDelta()
+    self:stopLoopingSound()
     ISInventoryPage.renderDirty = true
     if StorageNetwork2 and StorageNetwork2.saveIfDirty then
         StorageNetwork2.saveIfDirty()
@@ -650,6 +638,7 @@ function SN2WithdrawAction:stopLoopingSound()
 end
 
 function SN2WithdrawAction:forceCancel()
+    self:stopLoopingSound()
     ISInventoryPage.renderDirty = true
     if StorageNetwork2 and StorageNetwork2.saveIfDirty then
         StorageNetwork2.saveIfDirty()

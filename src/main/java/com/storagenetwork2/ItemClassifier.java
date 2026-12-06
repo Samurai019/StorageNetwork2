@@ -133,14 +133,8 @@ public final class ItemClassifier {
         String detailTag = buildDetailTag(item);
         StorageEntry.SnapshotBlob blob = serializeItem(item);
 
-        // Include rounded weight for non-empty containers so bags with different contents never merge into one bucket.
-        String weightPart = "";
-        if (item instanceof InventoryContainer bag) {
-            ItemContainer inner = bag.getItemContainer();
-            if (inner != null && inner.getItems() != null && !inner.getItems().isEmpty()) {
-                weightPart = "|W:" + String.format(Locale.ROOT, "%.2f", weight);
-            }
-        }
+        // Include rounded weight for all stateful snapshot items so varying fluid/food/attachment weights stay in sync.
+        String weightPart = "|W:" + String.format(Locale.ROOT, "%.2f", weight);
 
         String key = "S|" + fullType + "|" + displayName + "|" + detailTag + weightPart;
         return new ClassifiedItem(

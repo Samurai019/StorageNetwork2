@@ -106,7 +106,6 @@ public final class StorageVault {
     private final ZoneStore normalZone = new ZoneStore();
     private final ZoneStore fridgeZone = new ZoneStore();
     private boolean dirty = false;
-    private long revision = 1L;
 
     public static int parseZone(String zoneName) {
         if (zoneName != null && "FRIDGE".equalsIgnoreCase(zoneName.trim())) {
@@ -117,17 +116,6 @@ public final class StorageVault {
 
     private ZoneStore getStore(int zoneId) {
         return (zoneId == ZONE_FRIDGE) ? fridgeZone : normalZone;
-    }
-
-    public synchronized long getRevision() {
-        return revision;
-    }
-
-    public synchronized void clear() {
-        normalZone.clear();
-        fridgeZone.clear();
-        dirty = false;
-        revision++;
     }
 
     public synchronized boolean isDirty() {
@@ -152,10 +140,6 @@ public final class StorageVault {
 
     public synchronized long getTotalItemsAllZones() {
         return normalZone.totalItems + fridgeZone.totalItems;
-    }
-
-    public synchronized int getTotalTypesAllZones() {
-        return normalZone.entries.size() + fridgeZone.entries.size();
     }
 
     public synchronized boolean isEmptyAllZones() {
@@ -227,7 +211,6 @@ public final class StorageVault {
         store.totalItems++;
         store.totalWeight += entry.unitWeight;
         dirty = true;
-        revision++;
         return new DepositOutcome(true, "OK", entry.unitWeight, getCurrentWeight(zoneId), maxWeight);
     }
 
@@ -292,15 +275,20 @@ public final class StorageVault {
                 }
                 try {
                     InventoryItem restored = ItemClassifier.deserializeSnapshot(blob, useFridgeFactor, false);
+                    if (restored == null) {
+                        throw new IllegalStateException("deserialized null item");
+                    }
                     ensureContainerUniqueId(restored, targetContainer);
                     targetContainer.AddItem(restored);
                     store.totalItems--;
                     store.totalWeight = Math.max(0.0, store.totalWeight - entry.unitWeight);
                     out.add(restored);
-                } catch (IOException ex) {
-                    entry.pushSnapshot(blob);
-                    System.err.println("[StorageNetwork2] Failed to restore snapshot " + entry.fullType + ": " + ex.getMessage());
-                    break;
+                } catch (Exception ex) {
+                    // Discard unreadable/removed-mod snapshot and still decrement totals so vault weights stay consistent
+                    store.totalItems = Math.max(0L, store.totalItems - 1L);
+                    store.totalWeight = Math.max(0.0, store.totalWeight - entry.unitWeight);
+                    dirty = true;
+                    System.err.println("[StorageNetwork2] Discarded corrupt/unreadable snapshot " + entry.fullType + ": " + ex.getMessage());
                 }
             }
         }
@@ -315,7 +303,6 @@ public final class StorageVault {
         if (!out.isEmpty()) {
             targetContainer.setDrawDirty(true);
             dirty = true;
-            revision++;
         }
         return out;
     }
@@ -410,7 +397,6 @@ public final class StorageVault {
         }
         if (deleted > 0) {
             dirty = true;
-            revision++;
         }
         return deleted;
     }
@@ -536,7 +522,6 @@ public final class StorageVault {
             readZoneEntries(in, fridgeZone, version, fallbackNow);
         }
         dirty = false;
-        revision++;
     }
 
     private static void writeZoneEntries(DataOutputStream out, ZoneStore store) throws IOException {

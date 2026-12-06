@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import os
 from pathlib import Path
 from PIL import Image
 
@@ -32,9 +33,9 @@ from process_device_sprites import (
 CANVAS_W = 192
 CANVAS_H = 288
 
-BRAIN_DIR = Path(r"C:\Users\Astla\.gemini\antigravity\brain\092e528b-149c-4eae-8a03-7f69ca87b3c1")
-RAW_BENCH_FRONT = BRAIN_DIR / "sn2_bench_front_raw_v3_1796555951313.jpg"
-RAW_BENCH_BACK = BRAIN_DIR / "sn2_bench_back_raw_v4_1796556163346.jpg"
+ART_DIR = Path(os.environ.get("SN2_ART_DIR", Path(__file__).resolve().parent.parent / "scratch"))
+RAW_BENCH_FRONT = ART_DIR / "sn2_bench_front_raw_v3_1796555951313.jpg"
+RAW_BENCH_BACK = ART_DIR / "sn2_bench_back_raw_v4_1796556163346.jpg"
 
 # Raw bounding box & 2:1 affine transform into 192x288 virtual 2x1 canvas.
 # Anchors raw front-most foot (650, 978) to iso point (128.0, 281.5), scaling vertical
@@ -528,7 +529,7 @@ def main() -> None:
     icon_path = tex_dir / "Item_SN2_Workbench.png"
     build_workbench_icon(front_body, front_led, icon_path)
 
-    sheet_path = BRAIN_DIR / "scratch" / "workbench_remake_check.png"
+    sheet_path = ART_DIR / "workbench_remake_check.png"
     save_contact_sheet(sprites_dir, icon_path, sheet_path)
 
     # Verify LED pixel counts on every mask

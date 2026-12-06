@@ -15,12 +15,13 @@ Usage:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from PIL import Image
 
 from process_device_sprites import TILE_H, TILE_W, assert_no_halo_pixels, dilate_rgb_into_transparent
 
-BRAIN_DIR = Path(r"C:\Users\Astla\.gemini\antigravity\brain\092e528b-149c-4eae-8a03-7f69ca87b3c1")
+ART_DIR = Path(os.environ.get("SN2_ART_DIR", Path(__file__).resolve().parent.parent / "scratch"))
 
 # Bitmask directions matching NetworkTopology.DIRS_NESW:
 #   N = 1 (-Y, up-right   : u in [-64, 0],  v ~ 0)
@@ -417,25 +418,7 @@ def save_contact_sheet(sprites_dir: Path, icon_path: Path, out_path: Path) -> No
     # (0,1): Cable N+S -> (0,2): Incinerator (connected N+E stubs)
     # (1,2): Cable W+E+N -> (1,1): Cable S+W (Wait: T-junctions!)
     # Plus (2,1): Cable N+S -> (2,2): Cable N+E -> (3,2) & (3,3)? Workbench? Let's do a super clear cross:
-    # Draw devices back-to-front:
-    # 1. Crate at (0,0) with stub S|E = 6
-    # 2. Terminal at (2,0) with stub W|S = 12
-    # 3. Incinerator at (0,2) with stub N|E = 3
-    # 4. Smart Workbench (2x1 facing s) at (2,2)-(3,2) with stubs under BOTH halves: (2,2) N|W = 9, (3,2) W? No separate cable at (2,1) and (1,2)!
-    scene_tiles = [
-        # (wx+wy order)
-        (0, 0, "crate", BIT_S | BIT_E),
-        (1, 0, "cable", BIT_W | BIT_E),
-        (0, 1, "cable", BIT_N | BIT_S),
-        (2, 0, "term", BIT_W | BIT_S),
-        (1, 1, "cable", BIT_S),  # dead-end check or 4-way center: let's connect 4-way center at (1,1)!
-        (0, 2, "incin", BIT_N | BIT_E),
-        (2, 1, "cable", BIT_N | BIT_S | BIT_W),
-        (1, 2, "cable", BIT_N | BIT_E | BIT_W),
-        (2, 2, "bench0", BIT_N | BIT_W),
-        (3, 2, "bench1", 0),
-    ]
-    # Make (1,1) also receive N/E/S/W? Wait: to match exact neighbor masks:
+    # Layout in painter's back-to-front order (increasing wx + wy):
     #   (0,0) Crate touches E(1,0) & S(0,1) -> stub = E|S = 6
     #   (1,0) Cable connects W(0,0), E(2,0), S(1,1) -> mask = W|E|S = 14
     #   (2,0) Term touches W(1,0), S(2,1) -> stub = W|S = 12
@@ -515,7 +498,7 @@ def main() -> None:
     icon_path = tex_dir / "Item_SN2_Cable.png"
     build_cable_icon(base15, led15, icon_path)
 
-    sheet_path = BRAIN_DIR / "scratch" / "cable_remake_check.png"
+    sheet_path = ART_DIR / "cable_remake_check.png"
     save_contact_sheet(sprites_dir, icon_path, sheet_path)
     print(f"OK: generated 32 smooth 2:1 cable sprites + 64x64 icon + contact sheet ({sheet_path})")
 

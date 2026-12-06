@@ -26,8 +26,6 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public final class NetworkTopology {
 
-    public static final double CAPACITY_PER_CRATE = 80.0;
-    public static final double CAPACITY_PER_FRIDGE = 40.0;
     private static final int MAX_BFS_SQUARES = 2048;
 
     private static final int[][] DIRS_NESW = {
@@ -444,6 +442,26 @@ public final class NetworkTopology {
         return mask;
     }
 
+    private static void pruneStaleWorkbenchTracking(IsoCell cell) {
+        if (cell == null) return;
+        WORKBENCH_LIGHTS.entrySet().removeIf(e -> {
+            SquareKey k = e.getKey();
+            IsoGridSquare sq = cell.getGridSquare(k.x, k.y, k.z);
+            if (sq == null || !hasWorkbenchOnSquare(sq)) {
+                try {
+                    cell.removeLamppost(e.getValue());
+                } catch (Throwable ignored) {
+                }
+                return true;
+            }
+            return false;
+        });
+        WORKING_WORKBENCH_SQUARES.removeIf(k -> {
+            IsoGridSquare sq = cell.getGridSquare(k.x, k.y, k.z);
+            return sq == null || !hasWorkbenchOnSquare(sq);
+        });
+    }
+
     public static TopologyInfo scanFromSquareCached(IsoGridSquare startSq, NetworkVaultManager vaultMgr) {
         if (startSq == null) {
             return new TopologyInfo();
@@ -455,6 +473,7 @@ public final class NetworkTopology {
             SN2PerfMonitor.recordCount("bfsCacheHit");
             return cached.info;
         }
+        TOPOLOGY_SCAN_CACHES.entrySet().removeIf(e -> now >= e.getValue().expiresAtMs);
         TopologyInfo info = scanFromSquare(startSq, vaultMgr);
         CachedTopology next = new CachedTopology();
         next.expiresAtMs = now + TOPOLOGY_CACHE_TTL_MS;
@@ -558,9 +577,33 @@ public final class NetworkTopology {
             boolean hasExternalPower = !SN2SandboxConfig.isPowerRequired() || squareHasPower(host.square);
             double batCharge = getBackupBatteryCharge(host.object);
             String batType = getBackupBatteryType(host.object);
+            String batName = getBackupBatteryName(host.object);
+            if (vaultMgr != null && !info.hostNetworkId.isEmpty() && !batType.isEmpty()) {
+                NetworkVaultManager.NetworkSnapshot prevSnap = vaultMgr.getSnapshot(info.hostNetworkId);
+                if (prevSnap != null
+                        && prevSnap.backupBatteryName.equals(batName)
+                        && prevSnap.backupBatteryCharge >= 0.0
+                        && prevSnap.backupBatteryCharge < batCharge - 0.0005) {
+                    batCharge = prevSnap.backupBatteryCharge;
+                    KahluaTable hostMd = host.object.hasModData() ? host.object.getModData() : null;
+                    if (batCharge <= 0.0001 && "Base.Battery".equals(batType)) {
+                        batCharge = 0.0;
+                        batType = "";
+                        batName = "";
+                        if (hostMd != null) {
+                            hostMd.rawset("sn2BackupBatType", null);
+                            hostMd.rawset("sn2BackupBatName", null);
+                            hostMd.rawset("sn2BackupBatCharge", null);
+                            hostMd.rawset("sn2BackupBatCapMult", null);
+                        }
+                    } else if (hostMd != null) {
+                        hostMd.rawset("sn2BackupBatCharge", batCharge);
+                    }
+                }
+            }
             info.backupBatteryCharge = batCharge;
-            info.backupBatteryCapMult = getBackupBatteryCapMult(host.object);
-            info.backupBatteryName = getBackupBatteryName(host.object);
+            info.backupBatteryCapMult = batType.isEmpty() ? 1.0 : getBackupBatteryCapMult(host.object);
+            info.backupBatteryName = batName;
             info.backupBatteryType = batType;
             info.hasBackupBattery = !batType.isEmpty();
             info.powered = hasExternalPower || batCharge > 0.0001;
@@ -583,7 +626,7 @@ public final class NetworkTopology {
     }
 
     public static boolean isComponentOverloaded(TopologyInfo info, NetworkVaultManager vaultMgr) {
-        if (info == null || info.conflict || info.hostNetworkId == null || info.hostNetworkId.isEmpty()) {
+        if (info == null || vaultMgr == null || info.conflict || info.hostNetworkId == null || info.hostNetworkId.isEmpty()) {
             return false;
         }
         StorageVault vault = vaultMgr.getIfPresent(info.hostNetworkId);
@@ -689,6 +732,7 @@ public final class NetworkTopology {
                 }
             }
         }
+        pruneStaleWorkbenchTracking(cell);
     }
 
     private static void restoreWorkbenchVisuals(TopologyInfo info, String steadyMode) {
@@ -776,6 +820,10 @@ public final class NetworkTopology {
         SquareKey termKey = new SquareKey(sq.getX(), sq.getY(), sq.getZ());
         if (!active) {
             ACTIVE_TRANSFER_CACHES.remove(termKey);
+            TRANSFER_BURST_STATES.entrySet().removeIf(e -> {
+                IsoObject obj = e.getKey();
+                return obj == null || obj.getSquare() == null || obj.getObjectIndex() < 0;
+            });
             TopologyInfo info = scanFromSquare(sq, vaultMgr);
             String steadyMode = resolveSteadyLightMode(info, vaultMgr);
             for (DeviceRef dev : info.allDevices) {
@@ -800,6 +848,11 @@ public final class NetworkTopology {
                 || now >= cache.expiresAtMs
                 || cache.includeWireless != includeWireless
                 || !cache.zoneName.equalsIgnoreCase(zoneKey)) {
+            ACTIVE_TRANSFER_CACHES.entrySet().removeIf(e -> now >= e.getValue().expiresAtMs);
+            TRANSFER_BURST_STATES.entrySet().removeIf(e -> {
+                IsoObject obj = e.getKey();
+                return obj == null || obj.getSquare() == null || obj.getObjectIndex() < 0;
+            });
             TopologyInfo info = scanFromSquare(sq, vaultMgr);
             String steadyMode = resolveSteadyLightMode(info, vaultMgr);
             ActiveTransferCache nextCache = new ActiveTransferCache();

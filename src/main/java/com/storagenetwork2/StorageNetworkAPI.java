@@ -317,14 +317,6 @@ public class StorageNetworkAPI {
         int wirelessStationCount = 0;
     }
 
-    private static NetworkTopology.TopologyInfo scanTerminal(IsoObject terminalObj) {
-        if (terminalObj == null) return new NetworkTopology.TopologyInfo();
-        NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
-        IsoGridSquare sq = terminalObj.getSquare();
-        if (sq == null) return new NetworkTopology.TopologyInfo();
-        return NetworkTopology.scanFromSquare(sq, VAULTS);
-    }
-
     private static ResolvedTarget resolveTarget(Object target) {
         ResolvedTarget rt = new ResolvedTarget();
         if (target instanceof IsoObject obj) {
@@ -434,7 +426,7 @@ public class StorageNetworkAPI {
             md.rawset("sn2BoundZ", (double) sq.getZ());
         }
         VAULTS.updateSnapshot(netId, info);
-        save();
+        saveIfDirty();
 
         res.rawset("ok", true);
         res.rawset("networkId", netId);
@@ -548,8 +540,26 @@ public class StorageNetworkAPI {
             return res;
         }
 
+        if (batteryItem.getContainer() == null && batteryItem.getWorldItem() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ITEM_MISSING");
+            return res;
+        }
         String batType = batteryItem.getFullType();
         String batName = batteryItem.getDisplayName() != null ? batteryItem.getDisplayName() : batType;
+
+        ItemContainer src = batteryItem.getContainer();
+        if (src != null) {
+            src.Remove(batteryItem);
+            src.setDrawDirty(true);
+        } else {
+            IsoWorldInventoryObject worldItem = batteryItem.getWorldItem();
+            if (worldItem != null) {
+                worldItem.removeFromWorld();
+                worldItem.removeFromSquare();
+            }
+        }
+
         KahluaTable md = terminalObj.getModData();
         if (md != null) {
             md.rawset("sn2BackupBatType", batType);
@@ -558,15 +568,9 @@ public class StorageNetworkAPI {
             md.rawset("sn2BackupBatCapMult", mult);
         }
 
-        ItemContainer src = batteryItem.getContainer();
-        if (src != null) {
-            src.Remove(batteryItem);
-            src.setDrawDirty(true);
-        }
-
         NetworkTopology.refreshNeighborhood(terminalObj.getSquare(), VAULTS);
         NetworkTopology.invalidateTopologyCache();
-        save();
+        saveIfDirty();
 
         res.rawset("ok", true);
         res.rawset("name", batName);
@@ -592,13 +596,16 @@ public class StorageNetworkAPI {
 
         if (!(isSmallDisposableBattery(batType) && charge <= 0.0001)) {
             InventoryItem restored = InventoryItemFactory.CreateItem(batType);
+            if (restored == null) {
+                res.rawset("ok", false);
+                res.rawset("reason", "CREATE_FAILED");
+                return res;
+            }
             if (restored instanceof DrainableComboItem d) {
                 d.setCurrentUsesFloat((float) Math.max(0.0, Math.min(1.0, charge)));
             }
-            if (restored != null) {
-                targetContainer.AddItem(restored);
-                targetContainer.setDrawDirty(true);
-            }
+            targetContainer.AddItem(restored);
+            targetContainer.setDrawDirty(true);
         }
 
         md.rawset("sn2BackupBatType", null);
@@ -610,7 +617,7 @@ public class StorageNetworkAPI {
             NetworkTopology.refreshNeighborhood(terminalObj.getSquare(), VAULTS);
         }
         NetworkTopology.invalidateTopologyCache();
-        save();
+        saveIfDirty();
 
         res.rawset("ok", true);
         res.rawset("name", batName);
@@ -662,7 +669,7 @@ public class StorageNetworkAPI {
             depleted = (next <= 0.0001);
             NetworkTopology.invalidateTopologyCache();
         }
-        save();
+        saveIfDirty();
 
         res.rawset("drained", cur - next);
         res.rawset("remaining", next);
@@ -789,6 +796,12 @@ public class StorageNetworkAPI {
                 return res;
             }
 
+            if (item.getContainer() != container || !container.contains(item)) {
+                res.rawset("ok", false);
+                res.rawset("reason", "ITEM_MISSING");
+                return res;
+            }
+
             int zoneId = StorageVault.parseZone(zoneName);
             double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
             StorageVault vault = VAULTS.getOrCreate(rt.networkId);
@@ -840,6 +853,11 @@ public class StorageNetworkAPI {
             res.rawset("reason", "EQUIPPED");
             return res;
         }
+        if (item.getContainer() == null && item.getWorldItem() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ITEM_MISSING");
+            return res;
+        }
 
         NetworkTopology.TopologyInfo info = rt.info;
         if (info.conflict) {
@@ -886,7 +904,7 @@ public class StorageNetworkAPI {
                         worldItem.removeFromSquare();
                     }
                 }
-                save();
+                saveIfDirty();
             }
 
             res.rawset("ok", out.ok);
@@ -917,6 +935,11 @@ public class StorageNetworkAPI {
         if (!rt.valid || item == null) {
             res.rawset("ok", false);
             res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
+            return res;
+        }
+        if (item.getContainer() == null && item.getWorldItem() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ITEM_MISSING");
             return res;
         }
         if (player != null) {
@@ -958,7 +981,7 @@ public class StorageNetworkAPI {
                         worldItem.removeFromSquare();
                     }
                 }
-                save();
+                saveIfDirty();
             }
             res.rawset("ok", out.ok);
             res.rawset("reason", out.reason);
@@ -1085,7 +1108,7 @@ public class StorageNetworkAPI {
 
         List<InventoryItem> list = vault.withdrawItems(zoneId, bucketKey, count, targetContainer, coolingActive);
         if (!list.isEmpty()) {
-            save();
+            saveIfDirty();
             int idx = 1;
             for (InventoryItem it : list) {
                 itemsTable.rawset(idx++, it);
@@ -1125,7 +1148,7 @@ public class StorageNetworkAPI {
         StorageVault vault = VAULTS.getOrCreate(rt.networkId);
         int deleted = vault.deleteItems(zoneId, bucketKey, count, info.hasIncinerator);
         if (deleted > 0) {
-            save();
+            saveIfDirty();
             if (rt.terminalObj != null && rt.terminalObj.getSquare() != null) {
                 NetworkTopology.refreshComponentVisuals(rt.terminalObj.getSquare(), VAULTS);
             }
@@ -1174,7 +1197,9 @@ public class StorageNetworkAPI {
         ResolvedTarget rt = resolveTarget(target);
         NetworkTopology.TopologyInfo info = rt.info;
         String netId = rt.networkId;
-        StorageVault vault = (!netId.isEmpty()) ? VAULTS.getOrCreate(netId) : new StorageVault();
+        StorageVault existing = (!netId.isEmpty()) ? VAULTS.getIfPresent(netId) : null;
+        StorageVault vault = (existing != null) ? existing
+                : ((rt.valid && !netId.isEmpty()) ? VAULTS.getOrCreate(netId) : new StorageVault());
 
         StorageVault.QueryResult qr = vault.query(
                 zoneId,

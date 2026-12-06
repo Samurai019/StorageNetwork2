@@ -42,7 +42,7 @@ tasks.register('packageMod', Copy) {
     into(layout.projectDirectory.dir('mod/StorageNetwork2/42/media/java'))
 }
 
-tasks.register('installToGame', Copy) {
+tasks.register('installToGame', Sync) {
     dependsOn tasks.named('packageMod')
     from(layout.projectDirectory.dir('mod/StorageNetwork2'))
     into(file("${pzModsDirPath}/StorageNetwork2"))

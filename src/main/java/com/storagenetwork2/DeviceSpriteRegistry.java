@@ -12,7 +12,6 @@ import zombie.tileDepth.TileDepthTexture;
 import zombie.tileDepth.TileDepthTextureManager;
 
 import java.util.ArrayList;
-import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Resolves sprite names and applies dynamic RGB LED overlays for StorageNetwork2's
@@ -34,20 +33,6 @@ public final class DeviceSpriteRegistry {
     public static final String LIGHT_GREEN = "GREEN";
     public static final String LIGHT_RED = "RED";
     public static final String LIGHT_BLUE_BRIGHT = "BLUE_BRIGHT";
-    public static final String LIGHT_BLUE_DIM = "BLUE_DIM";
-    public static final String LIGHT_RANDOM = "RANDOM";
-
-    private static final float[][] RANDOM_LED_PALETTE = {
-            { 0.16f, 1.00f, 0.42f }, // neon green
-            { 0.20f, 0.76f, 1.00f }, // cyber blue
-            { 0.05f, 1.00f, 0.92f }, // cyan
-            { 1.00f, 0.88f, 0.14f }, // amber yellow
-            { 1.00f, 0.48f, 0.08f }, // neon orange
-            { 1.00f, 0.18f, 0.82f }, // magenta pink
-            { 0.68f, 0.25f, 1.00f }, // electric purple
-            { 1.00f, 0.16f, 0.22f }, // crimson red
-            { 0.92f, 0.96f, 1.00f }, // ice white
-    };
 
     public static final String SHEET_PREFIX = "sn2_devices_01_";
     public static final String LED_SHEET_PREFIX = "sn2_led_01_";
@@ -299,11 +284,13 @@ public final class DeviceSpriteRegistry {
             boolean allowSquareRecalc
     ) {
         if (obj == null) return false;
-        if (!verified) {
-            ensureRegistered();
+        if (!verified && !ensureRegistered()) {
+            return false;
         }
+        IsoSpriteManager mgr = IsoSpriteManager.instance;
+        if (mgr == null) return false;
         String baseName = workbenchSpriteName(dir, half, animFrame);
-        IsoSprite baseSprite = IsoSpriteManager.instance.getSprite(baseName);
+        IsoSprite baseSprite = mgr.getSprite(baseName);
         if (baseSprite == null) {
             return false;
         }
@@ -350,8 +337,8 @@ public final class DeviceSpriteRegistry {
             String lightMode
     ) {
         if (obj == null) return false;
-        if (!verified) {
-            ensureRegistered();
+        if (!verified && !ensureRegistered()) {
+            return false;
         }
 
         String normType = normalizeType(type);
@@ -369,9 +356,11 @@ public final class DeviceSpriteRegistry {
             return applyWorkbenchVisual(obj, dir, half, 0, lightMode, true);
         }
 
+        IsoSpriteManager mgr = IsoSpriteManager.instance;
+        if (mgr == null) return false;
         boolean isCable = TYPE_CABLE.equals(normType);
         String baseName = baseSpriteName(normType, dir, cableMask);
-        IsoSprite baseSprite = IsoSpriteManager.instance.getSprite(baseName);
+        IsoSprite baseSprite = mgr.getSprite(baseName);
         if (baseSprite == null) {
             return false;
         }
@@ -431,7 +420,8 @@ public final class DeviceSpriteRegistry {
             return;
         }
 
-        if (ledName == null || IsoSpriteManager.instance.getSprite(ledName) == null) {
+        IsoSpriteManager mgr = IsoSpriteManager.instance;
+        if (ledName == null || mgr == null || mgr.getSprite(ledName) == null) {
             return;
         }
 
@@ -455,23 +445,6 @@ public final class DeviceSpriteRegistry {
                 b = 1.0f;
                 a = 1.0f;
                 break;
-            case LIGHT_BLUE_DIM:
-                r = 0.05f;
-                g = 0.25f;
-                b = 0.48f;
-                a = 0.85f;
-                break;
-            case LIGHT_RANDOM: {
-                ThreadLocalRandom rng = ThreadLocalRandom.current();
-                float[] rgb = RANDOM_LED_PALETTE[rng.nextInt(RANDOM_LED_PALETTE.length)];
-                boolean dim = rng.nextInt(100) < 22;
-                float scale = dim ? 0.30f : 1.0f;
-                r = rgb[0] * scale;
-                g = rgb[1] * scale;
-                b = rgb[2] * scale;
-                a = dim ? 0.85f : 1.0f;
-                break;
-            }
             case LIGHT_GREEN:
             default:
                 r = 0.16f;

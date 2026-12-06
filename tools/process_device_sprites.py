@@ -18,18 +18,19 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import os
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 TILE_W = 128
 TILE_H = 256
-BRAIN_DIR = Path(r"C:\Users\Astla\.gemini\antigravity\brain\092e528b-149c-4eae-8a03-7f69ca87b3c1")
+ART_DIR = Path(os.environ.get("SN2_ART_DIR", Path(__file__).resolve().parent.parent / "scratch"))
 
-RAW_CRATE = BRAIN_DIR / "sn2_crate_raw_1796530519837.jpg"
-RAW_FRIDGE_FRONT = BRAIN_DIR / "sn2_fridge_front_wide_raw_1796532535569.jpg"
-RAW_FRIDGE_BACK = BRAIN_DIR / "sn2_fridge_back_raw_v2_1796530544437.jpg"
-RAW_INCIN_FRONT = BRAIN_DIR / "sn2_incin_front_raw_1796530604958.jpg"
-RAW_INCIN_BACK = BRAIN_DIR / "sn2_incin_back_raw_1796530518702.jpg"
+RAW_CRATE = ART_DIR / "sn2_crate_raw_1796530519837.jpg"
+RAW_FRIDGE_FRONT = ART_DIR / "sn2_fridge_front_wide_raw_1796532535569.jpg"
+RAW_FRIDGE_BACK = ART_DIR / "sn2_fridge_back_raw_v2_1796530544437.jpg"
+RAW_INCIN_FRONT = ART_DIR / "sn2_incin_front_raw_1796530604958.jpg"
+RAW_INCIN_BACK = ART_DIR / "sn2_incin_back_raw_1796530518702.jpg"
 
 
 def remove_white_bg_floodfill(img: Image.Image, thresh: int = 216) -> Image.Image:
@@ -532,7 +533,7 @@ def main() -> None:
     fridge = build_fridge(sprites_dir, tex_dir)
     incin = build_incinerator(sprites_dir, tex_dir)
 
-    contact_path = BRAIN_DIR / "scratch" / "remake_contact_sheet.png"
+    contact_path = ART_DIR / "remake_contact_sheet.png"
     make_contact_sheet(sprites_dir, crate, fridge, incin, contact_path)
     print(f"[process_device_sprites] OK: contact sheet saved to {contact_path}")
 

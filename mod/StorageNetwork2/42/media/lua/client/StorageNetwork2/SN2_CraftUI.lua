@@ -284,6 +284,11 @@ end
 
 function SN2CraftStepPrepareAction:create()
     ISBaseTimedAction.create(self)
+    if not StorageNetwork2 then
+        self.plan = nil
+        self.maxTime = 1
+        return
+    end
     local realTbl = SN2CraftUtils.collectRealContainersTable(self.character, self.session.playerNum)
     local prefs = self.session.preferredTypes or SN2CraftPanel.getRecipePreferredInputs(self.character, self.session.recipeName)
     self.plan = StorageNetwork2.planCraftStep(
@@ -351,7 +356,7 @@ function SN2CraftStepPrepareAction:perform()
     -- Withdraw needed items from StorageVault into player main inventory
     local inv = self.character:getInventory()
     local withdrawnWeight = 0.0
-    if self.plan.withdraws and inv then
+    if StorageNetwork2 and self.plan.withdraws and inv then
         for _, req in ipairs(self.plan.withdraws) do
             local reqCount = math.floor(req.count or 0)
             if reqCount > 0 then
@@ -539,10 +544,13 @@ local function isTerminalNetworkWorkbenchReady(terminalObj)
 end
 
 local function executeWorkbenchSingleCraft(job)
-    if not job or not job.active or not job.player or not job.terminalObj then
+    if not job or not job.active or not job.player or not job.terminalObj or not StorageNetwork2 then
         return false, "MISSING_INPUTS"
     end
     local player = job.player
+    if (player.isDead and player:isDead()) or not player:getInventory() then
+        return false, "MISSING_INPUTS"
+    end
     local craftRecipe = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(job.recipeName)
     if not craftRecipe then
         return false, "NO_RECIPE"
@@ -817,46 +825,50 @@ onSN2WorkbenchJobTick = function()
     for _, entry in ipairs(activeList) do
         local termObj = entry.termObj
         local job = entry.job
-
-        if now - (job.lastAnimMs or 0) >= 120 then
-            job.lastAnimMs = now
-            local okNet, errReason = isTerminalNetworkWorkbenchReady(termObj)
-            if not okNet then
-                local msg = (errReason == "CONFLICT" or errReason == "NO_POWER")
-                        and sn2Text("UI_SN2_CraftErr_" .. tostring(errReason))
-                        or sn2Text("UI_SN2_CraftStopped")
-                SN2WorkbenchJobManager.stopJob(termObj, msg)
-                okNet = false
-            end
-            if okNet then
-                job.animFrame = ((job.animFrame or 0) % 3) + 1
-                if StorageNetwork2 then
-                    StorageNetwork2.setWorkbenchWorkingAnimation(termObj, true, job.animFrame)
+        local p = job.player
+        if not p or (p.isDead and p:isDead()) or not p:getInventory() then
+            SN2WorkbenchJobManager.stopJob(termObj, sn2Text("UI_SN2_CraftStopped"))
+        else
+            if now - (job.lastAnimMs or 0) >= 120 then
+                job.lastAnimMs = now
+                local okNet, errReason = isTerminalNetworkWorkbenchReady(termObj)
+                if not okNet then
+                    local msg = (errReason == "CONFLICT" or errReason == "NO_POWER")
+                            and sn2Text("UI_SN2_CraftErr_" .. tostring(errReason))
+                            or sn2Text("UI_SN2_CraftStopped")
+                    SN2WorkbenchJobManager.stopJob(termObj, msg)
+                    okNet = false
+                end
+                if okNet then
+                    job.animFrame = ((job.animFrame or 0) % 3) + 1
+                    if StorageNetwork2 then
+                        StorageNetwork2.setWorkbenchWorkingAnimation(termObj, true, job.animFrame)
+                    end
                 end
             end
-        end
 
-        if job.active then
-            job.currentTime = (job.currentTime or 0) + mult
-            if job.currentTime >= job.maxTime then
-                local okCraft, errReason = executeWorkbenchSingleCraft(job)
-                if not okCraft then
-                    local msg = sn2Text("UI_SN2_CraftErr_" .. tostring(errReason or "MISSING_INPUTS"))
-                    SN2WorkbenchJobManager.stopJob(termObj, msg)
-                else
-                    job.completedCount = job.completedCount + 1
-                    if job.completedCount < job.totalCount then
-                        job.currentTime = 0
-                        local recipeObj = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(job.recipeName)
-                        if recipeObj then
-                            job.maxTime = SN2CraftUtils.calcWorkbenchMaxTime(job.player, recipeObj, termObj, "DELEGATED")
-                        end
-                        setCraftBannerIfMatching(termObj, sn2Text("UI_SN2_CraftStageDelegate",
-                                tostring(job.completedCount + 1), tostring(job.totalCount)))
+            if job.active then
+                job.currentTime = (job.currentTime or 0) + mult
+                if job.currentTime >= job.maxTime then
+                    local okCraft, errReason = executeWorkbenchSingleCraft(job)
+                    if not okCraft then
+                        local msg = sn2Text("UI_SN2_CraftErr_" .. tostring(errReason or "MISSING_INPUTS"))
+                        SN2WorkbenchJobManager.stopJob(termObj, msg)
                     else
-                        local doneMsg = sn2Text("UI_SN2_CraftDone",
-                                tostring(job.completedCount), tostring(job.totalCount))
-                        SN2WorkbenchJobManager.stopJob(termObj, doneMsg)
+                        job.completedCount = job.completedCount + 1
+                        if job.completedCount < job.totalCount then
+                            job.currentTime = 0
+                            local recipeObj = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(job.recipeName)
+                            if recipeObj then
+                                job.maxTime = SN2CraftUtils.calcWorkbenchMaxTime(job.player, recipeObj, termObj, "DELEGATED")
+                            end
+                            setCraftBannerIfMatching(termObj, sn2Text("UI_SN2_CraftStageDelegate",
+                                    tostring(job.completedCount + 1), tostring(job.totalCount)))
+                        else
+                            local doneMsg = sn2Text("UI_SN2_CraftDone",
+                                    tostring(job.completedCount), tostring(job.totalCount))
+                            SN2WorkbenchJobManager.stopJob(termObj, doneMsg)
+                        end
                     end
                 end
             end
@@ -1043,7 +1055,7 @@ function SN2CraftWindow.isWorkbenchAnimating(terminalObj)
 end
 
 function SN2CraftWindow.isSessionInRangeAndPowered(session)
-    if not session or not session.player or not session.terminalObj then return false end
+    if not session or not session.player or not session.terminalObj or not StorageNetwork2 then return false end
     if session.wirelessItem ~= nil or type(session.terminalObj) == "string" then
         if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
             return false
@@ -1052,7 +1064,7 @@ function SN2CraftWindow.isSessionInRangeAndPowered(session)
             if SN2_PlayerHasItem and not SN2_PlayerHasItem(session.player, session.wirelessItem) then
                 return false
             end
-            if StorageNetwork2 and StorageNetwork2.getWirelessBatteryLevel(session.wirelessItem) <= 0.0001 then
+            if StorageNetwork2.getWirelessBatteryLevel(session.wirelessItem) <= 0.0001 then
                 return false
             end
         end
@@ -1092,7 +1104,7 @@ function SN2CraftWindow.executeToolReturns(session)
             allowVaultReturn = SN2CraftWindow.isSessionInRangeAndPowered(session)
         end
     end
-    if allowVaultReturn then
+    if allowVaultReturn and StorageNetwork2 then
         for _, entry in ipairs(session.borrowedFromVault or {}) do
             local item = entry.item
             if item then
@@ -1781,7 +1793,7 @@ end
 
 function SN2CraftWindow:refreshRecipes(preserveSelection)
     local player = getSpecificPlayer(self.playerNum)
-    if not player or not self.terminalObj then return end
+    if not player or not self.terminalObj or not StorageNetwork2 then return end
 
     local realTbl = SN2CraftUtils.collectRealContainersTable(player, self.playerNum)
     local searchText = self.searchEntry and self.searchEntry:getInternalText() or ""
@@ -1850,7 +1862,7 @@ end
 
 function SN2CraftWindow:refreshDetail()
     local player = getSpecificPlayer(self.playerNum)
-    if not player or not self.terminalObj or not self.selectedRecipeName then
+    if not player or not self.terminalObj or not self.selectedRecipeName or not StorageNetwork2 then
         self.selectedDetail = nil
         self.inputList:clear()
         syncListScrollbar(self.inputList)
@@ -1996,7 +2008,7 @@ function SN2CraftWindow:onClickRefresh()
 end
 
 function SN2CraftWindow:onToggleRecipeFavorite(row)
-    if not row or not row.recipeName or not StorageNetwork2.toggleCraftFavorite then return end
+    if not row or not row.recipeName or not StorageNetwork2 or not StorageNetwork2.toggleCraftFavorite then return end
     local player = getSpecificPlayer(self.playerNum)
     if not player then return end
     local nowFav = StorageNetwork2.toggleCraftFavorite(player, row.recipeName)
