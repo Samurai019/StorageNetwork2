@@ -2,6 +2,7 @@ require "ISUI/ISCollapsableWindow"
 require "ISUI/ISPanel"
 require "ISUI/ISButton"
 require "StorageNetwork2/SN2_NetClient"
+require "StorageNetwork2/SN2_UIState"
 
 SN2MembersWindow = ISCollapsableWindow:derive("SN2MembersWindow")
 SN2MembersWindow.instance = nil
@@ -503,6 +504,9 @@ function SN2MembersWindow:render()
 end
 
 function SN2MembersWindow:close()
+    if SN2UIState and SN2UIState.saveWindowRect then
+        SN2UIState.saveWindowRect("members", self)
+    end
     self:setVisible(false)
     self:removeFromUIManager()
     SN2MembersWindow.instance = nil
@@ -515,10 +519,14 @@ function SN2MembersWindow.openOrFocus(playerNum, terminalObj, wirelessItem)
         return
     end
     local core = getCore()
-    local w = 540
-    local h = 440
-    local x = math.floor((core:getScreenWidth() - w) / 2)
-    local y = math.floor((core:getScreenHeight() - h) / 2)
+    local defW = 540
+    local defH = 440
+    local defX = math.floor((core:getScreenWidth() - defW) / 2)
+    local defY = math.floor((core:getScreenHeight() - defH) / 2)
+    local x, y, w, h = defX, defY, defW, defH
+    if SN2UIState and SN2UIState.restoreWindowRect then
+        x, y, w, h = SN2UIState.restoreWindowRect("members", defX, defY, defW, defH, 460, 380)
+    end
     local win = SN2MembersWindow:new(x, y, w, h, playerNum, terminalObj, wirelessItem)
     win:initialise()
     win:addToUIManager()
@@ -630,6 +638,9 @@ function SN2MemberInviteModal:render()
 end
 
 function SN2MemberInviteModal:close()
+    if SN2UIState and SN2UIState.saveWindowRect then
+        SN2UIState.saveWindowRect("invite", self)
+    end
     self:setVisible(false)
     self:removeFromUIManager()
     SN2MemberInviteModal.instance = nil
@@ -640,10 +651,14 @@ function SN2MemberInviteModal.show(networkId, inviterName, tx, ty, tz)
         SN2MemberInviteModal.instance:close()
     end
     local core = getCore()
-    local w = 400
-    local h = 156
-    local x = math.floor((core:getScreenWidth() - w) / 2)
-    local y = math.floor((core:getScreenHeight() - h) / 2)
+    local defW = 400
+    local defH = 156
+    local defX = math.floor((core:getScreenWidth() - defW) / 2)
+    local defY = math.floor((core:getScreenHeight() - defH) / 2)
+    local x, y, w, h = defX, defY, defW, defH
+    if SN2UIState and SN2UIState.restoreWindowRect then
+        x, y, w, h = SN2UIState.restoreWindowRect("invite", defX, defY, defW, defH, 360, 148)
+    end
     local modal = SN2MemberInviteModal:new(x, y, w, h, networkId, inviterName, tx, ty, tz)
     modal:initialise()
     modal:addToUIManager()

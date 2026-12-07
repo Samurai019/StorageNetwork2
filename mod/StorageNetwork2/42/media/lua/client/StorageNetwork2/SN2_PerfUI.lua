@@ -1,6 +1,7 @@
 require "ISUI/ISCollapsableWindow"
 require "ISUI/ISPanel"
 require "ISUI/ISButton"
+require "StorageNetwork2/SN2_UIState"
 
 SN2Perf = SN2Perf or {}
 SN2Perf.enabled = false
@@ -427,6 +428,9 @@ function SN2PerfWindow:onDumpLog()
 end
 
 function SN2PerfWindow:close()
+    if SN2UIState and SN2UIState.saveWindowRect then
+        SN2UIState.saveWindowRect("perf", self)
+    end
     SN2Perf.enabled = false
     SN2Perf.buckets = {}
     if StorageNetwork2 and StorageNetwork2.setPerfMonitorEnabled then
@@ -443,10 +447,14 @@ function SN2PerfWindow.openOrFocus(playerNum)
         return
     end
     local core = getCore()
-    local w = 680
-    local h = 390
-    local x = math.floor((core:getScreenWidth() - w) / 2) + 40
-    local y = math.floor((core:getScreenHeight() - h) / 2) + 20
+    local defW = 680
+    local defH = 390
+    local defX = math.floor((core:getScreenWidth() - defW) / 2) + 40
+    local defY = math.floor((core:getScreenHeight() - defH) / 2) + 20
+    local x, y, w, h = defX, defY, defW, defH
+    if SN2UIState and SN2UIState.restoreWindowRect then
+        x, y, w, h = SN2UIState.restoreWindowRect("perf", defX, defY, defW, defH, 560, 280)
+    end
     local win = SN2PerfWindow:new(x, y, w, h, playerNum)
     win:initialise()
     win:addToUIManager()

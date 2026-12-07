@@ -438,6 +438,49 @@ public final class DeviceSpriteRegistry {
         obj.setOverlaySprite(ledName, rgba[0], rgba[1], rgba[2], rgba[3], false);
     }
 
+    public static void applyLedOverlayRgb(
+            IsoObject obj,
+            String ledName,
+            float r,
+            float g,
+            float b
+    ) {
+        if (obj == null || SN2NetMode.isHeadlessServer()) return;
+        IsoSpriteManager mgr = IsoSpriteManager.instance;
+        if (ledName == null || mgr == null || mgr.getSprite(ledName) == null) {
+            return;
+        }
+        obj.setOverlaySprite(ledName, r, g, b, 1.0f, false);
+    }
+
+    public static void applyDeviceRgbLight(
+            IsoObject obj,
+            String type,
+            String dir,
+            int cableMask,
+            float r,
+            float g,
+            float b
+    ) {
+        if (obj == null || SN2NetMode.isHeadlessServer()) return;
+        String normType = normalizeType(type);
+        if (TYPE_WORKBENCH.equals(normType)) {
+            int half = 0;
+            IsoSprite cur = obj.getSprite();
+            if (cur != null && cur.getName() != null) {
+                half = halfFromSpriteName(cur.getName());
+            } else if (obj.hasModData() && obj.getModData() != null) {
+                Object rawHalf = obj.getModData().rawget("sn2Half");
+                if (rawHalf instanceof Number n) {
+                    half = n.intValue() & 1;
+                }
+            }
+            applyLedOverlayRgb(obj, workbenchLedSpriteName(dir, half), r, g, b);
+            return;
+        }
+        applyLedOverlayRgb(obj, ledSpriteName(normType, dir, cableMask), r, g, b);
+    }
+
     private static void resolveLightColor(String mode, float[] outRgba) {
         float r, g, b, a;
         switch (mode) {
@@ -577,6 +620,48 @@ public final class DeviceSpriteRegistry {
         IsoSprite stubSpr = IsoSpriteManager.instance.getSprite(wantSprite);
         if (stubSpr != null) {
             floor.addAttachedAnimSpriteInstance(newFloorStubInstance(stubSpr));
+        }
+    }
+
+    /**
+     * Attaches an unlit dark floor cable base plus a dynamically RGB-tinted LED overlay
+     * onto {@code sq.getFloor()} for Disco Mode.
+     */
+    public static void syncDeviceFloorCableStubRgb(IsoGridSquare sq, int stubMask, float r, float g, float b) {
+        if (sq == null || SN2NetMode.isHeadlessServer()) return;
+        IsoObject floor = sq.getFloor();
+        if (floor == null) return;
+        if (!verified && !ensureRegistered()) {
+            return;
+        }
+
+        ArrayList<IsoSpriteInstance> attached = floor.getAttachedAnimSprite();
+        if (attached != null) {
+            for (int i = attached.size() - 1; i >= 0; i--) {
+                IsoSpriteInstance inst = attached.get(i);
+                if (inst != null && inst.getParentSprite() != null
+                        && isCableStubSpriteName(inst.getParentSprite().getName())) {
+                    floor.RemoveAttachedAnim(i);
+                }
+            }
+        }
+
+        int mask = Math.max(0, Math.min(15, stubMask));
+        if (mask <= 0) {
+            return;
+        }
+
+        IsoSprite baseSpr = IsoSpriteManager.instance.getSprite(SHEET_PREFIX + (16 + mask));
+        if (baseSpr != null) {
+            floor.addAttachedAnimSpriteInstance(newFloorStubInstance(baseSpr));
+        }
+        IsoSprite ledSpr = IsoSpriteManager.instance.getSprite(LED_SHEET_PREFIX + (16 + mask));
+        if (ledSpr != null) {
+            IsoSpriteInstance ledInst = newFloorStubInstance(ledSpr);
+            ledInst.tintr = r;
+            ledInst.tintg = g;
+            ledInst.tintb = b;
+            floor.addAttachedAnimSpriteInstance(ledInst);
         }
     }
 }

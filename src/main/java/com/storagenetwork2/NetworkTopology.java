@@ -61,11 +61,25 @@ public final class NetworkTopology {
         TopologyInfo info;
     }
 
+    private static final class DiscoState {
+        IsoObject terminalObj;
+        long topologyExpiresAtMs;
+        List<DeviceRef> solidDevices = List.of();
+        List<DeviceRef> cables = List.of();
+        final Map<IsoObject, Long> deviceNextFlashMs = new IdentityHashMap<>();
+        float cableHue;
+        float cableR;
+        float cableG;
+        float cableB;
+        long cableNextFlashMs;
+    }
+
     private static final Map<SquareKey, IsoLightSource> WORKBENCH_LIGHTS = new HashMap<>();
     private static final Map<IsoObject, DeviceBurstState> TRANSFER_BURST_STATES = new IdentityHashMap<>();
     private static final Map<SquareKey, ActiveTransferCache> ACTIVE_TRANSFER_CACHES = new HashMap<>();
     private static final Map<SquareKey, CachedTopology> TOPOLOGY_SCAN_CACHES = new HashMap<>();
     private static final Set<SquareKey> WORKING_WORKBENCH_SQUARES = new HashSet<>();
+    private static final Map<SquareKey, DiscoState> DISCO_STATES = new HashMap<>();
 
     private NetworkTopology() {}
 
@@ -1055,6 +1069,163 @@ public final class NetworkTopology {
                 SN2PerfMonitor.recordCount("ledOverlay");
                 state.lastAppliedLight = lightMode;
             }
+        }
+    }
+
+    private static void hsvToRgb(float hueDeg, float[] outRgb) {
+        float h = ((hueDeg % 360.0f) + 360.0f) % 360.0f / 60.0f;
+        int sector = (int) Math.floor(h);
+        float f = h - sector;
+        float q = 1.0f - f;
+        switch (sector % 6) {
+            case 0 -> { outRgb[0] = 1.0f; outRgb[1] = f;    outRgb[2] = 0.0f; }
+            case 1 -> { outRgb[0] = q;    outRgb[1] = 1.0f; outRgb[2] = 0.0f; }
+            case 2 -> { outRgb[0] = 0.0f; outRgb[1] = 1.0f; outRgb[2] = f;    }
+            case 3 -> { outRgb[0] = 0.0f; outRgb[1] = q;    outRgb[2] = 1.0f; }
+            case 4 -> { outRgb[0] = f;    outRgb[1] = 0.0f; outRgb[2] = 1.0f; }
+            default -> { outRgb[0] = 1.0f; outRgb[1] = 0.0f; outRgb[2] = q;   }
+        }
+    }
+
+    private static void tickSingleDisco(
+            DiscoState state,
+            NetworkVaultManager vaultMgr,
+            long now,
+            boolean forceInit
+    ) {
+        if (state == null || state.terminalObj == null) return;
+        IsoGridSquare sq = state.terminalObj.getSquare();
+        if (sq == null) return;
+
+        if (forceInit || now >= state.topologyExpiresAtMs) {
+            TopologyInfo info = scanFromSquareInternal(sq, null);
+            List<DeviceRef> solids = new ArrayList<>();
+            List<DeviceRef> cables = new ArrayList<>();
+            for (DeviceRef dev : info.allDevices) {
+                if (dev == null || dev.object == null || dev.square == null) continue;
+                if (DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)) {
+                    cables.add(dev);
+                } else {
+                    solids.add(dev);
+                }
+            }
+            state.solidDevices = solids;
+            state.cables = cables;
+            state.topologyExpiresAtMs = now + 3000L;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        float[] rgb = new float[3];
+
+        // Cables & under-device floor cable stubs: flash slower (1400 ms) with one unified RGB color
+        if (forceInit || now >= state.cableNextFlashMs) {
+            if (forceInit) {
+                state.cableHue = rng.nextFloat() * 360.0f;
+            } else {
+                state.cableHue = (state.cableHue + 70.0f + rng.nextFloat() * 220.0f) % 360.0f;
+            }
+            hsvToRgb(state.cableHue, rgb);
+            state.cableR = rgb[0];
+            state.cableG = rgb[1];
+            state.cableB = rgb[2];
+            state.cableNextFlashMs = now + 1400L;
+
+            for (DeviceRef cable : state.cables) {
+                if (cable.object == null || cable.square == null) continue;
+                int mask = computeCableMask(cable.square);
+                DeviceSpriteRegistry.applyDeviceRgbLight(
+                        cable.object,
+                        cable.type,
+                        cable.dir,
+                        mask,
+                        state.cableR,
+                        state.cableG,
+                        state.cableB
+                );
+            }
+            Set<IsoGridSquare> syncedFloors = new HashSet<>();
+            for (DeviceRef solid : state.solidDevices) {
+                if (solid.square == null || !syncedFloors.add(solid.square)) continue;
+                int stubMask = computeDeviceCableStubMask(solid.square);
+                if (stubMask > 0) {
+                    DeviceSpriteRegistry.syncDeviceFloorCableStubRgb(
+                            solid.square,
+                            stubMask,
+                            state.cableR,
+                            state.cableG,
+                            state.cableB
+                    );
+                }
+            }
+        }
+
+        // All non-cable devices: flash faster (180-420 ms) with independent random RGB colors
+        for (DeviceRef dev : state.solidDevices) {
+            if (dev.object == null || dev.square == null) continue;
+            Long nextMs = state.deviceNextFlashMs.get(dev.object);
+            if (forceInit || nextMs == null || now >= nextMs) {
+                hsvToRgb(rng.nextFloat() * 360.0f, rgb);
+                DeviceSpriteRegistry.applyDeviceRgbLight(
+                        dev.object,
+                        dev.type,
+                        dev.dir,
+                        0,
+                        rgb[0],
+                        rgb[1],
+                        rgb[2]
+                );
+                state.deviceNextFlashMs.put(dev.object, now + rng.nextLong(180L, 420L));
+            }
+        }
+    }
+
+    public static boolean toggleDiscoMode(IsoObject terminalObj, NetworkVaultManager vaultMgr) {
+        if (terminalObj == null || SN2NetMode.isHeadlessServer()) return false;
+        IsoGridSquare sq = terminalObj.getSquare();
+        if (sq == null) return false;
+        SquareKey key = new SquareKey(sq.getX(), sq.getY(), sq.getZ());
+        if (DISCO_STATES.remove(key) != null) {
+            if (!SN2NetMode.isClient()) {
+                refreshNeighborhood(sq, vaultMgr);
+            }
+            return false;
+        }
+        DiscoState state = new DiscoState();
+        state.terminalObj = terminalObj;
+        DISCO_STATES.put(key, state);
+        tickSingleDisco(state, vaultMgr, System.currentTimeMillis(), true);
+        return true;
+    }
+
+    public static boolean isDiscoMode(IsoObject terminalObj) {
+        if (terminalObj == null) return false;
+        IsoGridSquare sq = terminalObj.getSquare();
+        if (sq == null) return false;
+        return DISCO_STATES.containsKey(new SquareKey(sq.getX(), sq.getY(), sq.getZ()));
+    }
+
+    public static boolean hasAnyDiscoActive() {
+        return !DISCO_STATES.isEmpty();
+    }
+
+    public static void clearDiscoModes() {
+        DISCO_STATES.clear();
+    }
+
+    public static void tickDiscoModes(NetworkVaultManager vaultMgr) {
+        if (DISCO_STATES.isEmpty() || SN2NetMode.isHeadlessServer()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        var it = DISCO_STATES.entrySet().iterator();
+        while (it.hasNext()) {
+            DiscoState state = it.next().getValue();
+            IsoObject termObj = (state != null) ? state.terminalObj : null;
+            if (termObj == null || termObj.getSquare() == null || termObj.getObjectIndex() < 0) {
+                it.remove();
+                continue;
+            }
+            tickSingleDisco(state, vaultMgr, now, false);
         }
     }
 }

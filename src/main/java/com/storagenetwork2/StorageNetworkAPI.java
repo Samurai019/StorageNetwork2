@@ -192,6 +192,26 @@ public class StorageNetworkAPI {
         }
     }
 
+    public static boolean toggleDiscoMode(IsoObject terminalObj) {
+        return NetworkTopology.toggleDiscoMode(terminalObj, VAULTS);
+    }
+
+    public static boolean isDiscoMode(IsoObject terminalObj) {
+        return NetworkTopology.isDiscoMode(terminalObj);
+    }
+
+    public static boolean hasAnyDiscoActive() {
+        return NetworkTopology.hasAnyDiscoActive();
+    }
+
+    public static void tickDiscoModes() {
+        NetworkTopology.tickDiscoModes(VAULTS);
+    }
+
+    public static void clearDiscoModes() {
+        NetworkTopology.clearDiscoModes();
+    }
+
     private static IsoObject resolveTerminalObjectOnly(Object target) {
         if (target instanceof IsoObject obj) {
             return (obj.getSquare() != null) ? obj : null;

@@ -10,6 +10,7 @@ require "StorageNetwork2/SN2_PerfUI"
 require "StorageNetwork2/SN2_NetClient"
 require "StorageNetwork2/SN2_TransferAction"
 require "StorageNetwork2/SN2_CraftUI"
+require "StorageNetwork2/SN2_UIState"
 
 SN2TerminalWindow = ISCollapsableWindow:derive("SN2TerminalWindow")
 SN2TerminalWindow.instance = nil
@@ -653,16 +654,22 @@ function SN2TerminalWindow:saveWindowLayout()
     end
     SN2TerminalWindow.savedLayout = {
         v = 4,
-        x = self:getX(),
-        y = self:getY(),
-        h = self:getHeight(),
+        x = math.floor(self:getX() + 0.5),
+        y = math.floor(self:getY() + 0.5),
+        h = math.floor(self:getHeight() + 0.5),
         craftExpanded = expanded,
-        storagePaneW = sW,
-        craftPaneW = cW,
-        colCatW = self.listPanel and self.listPanel.colCatW or 165,
-        colWeightW = self.listPanel and self.listPanel.colWeightW or 84,
-        colCountW = self.listPanel and self.listPanel.colCountW or 92,
+        storagePaneW = math.floor(sW + 0.5),
+        craftPaneW = math.floor(cW + 0.5),
+        colCatW = self.listPanel and math.floor((self.listPanel.colCatW or 165) + 0.5) or 165,
+        colWeightW = self.listPanel and math.floor((self.listPanel.colWeightW or 84) + 0.5) or 84,
+        colCountW = self.listPanel and math.floor((self.listPanel.colCountW or 92) + 0.5) or 92,
+        activeZone = self.activeZone or "NORMAL",
+        sortIndex = self.sortIndex or 1,
+        ascending = (self.ascending == true),
     }
+    if SN2UIState and SN2UIState.setSection then
+        SN2UIState.setSection("terminal", SN2TerminalWindow.savedLayout)
+    end
 end
 
 function SN2TerminalWindow:updateTabVisuals()
@@ -697,6 +704,7 @@ function SN2TerminalWindow:switchZone(zoneName)
     self.lastSelectedIndex = nil
     self:updateTabVisuals()
     self:refreshData()
+    self:saveWindowLayout()
 end
 
 function SN2TerminalWindow:createChildren()
@@ -766,7 +774,8 @@ function SN2TerminalWindow:createChildren()
     self.sortBtn:initialise()
     self:addChild(self.sortBtn)
 
-    self.orderBtn = ISButton:new(608, 60, 64, ctrlH, sn2Text("UI_SN2_OrderDesc"), self, SN2TerminalWindow.onToggleOrder)
+    local orderTitle = self.ascending and sn2Text("UI_SN2_OrderAsc") or sn2Text("UI_SN2_OrderDesc")
+    self.orderBtn = ISButton:new(608, 60, 64, ctrlH, orderTitle, self, SN2TerminalWindow.onToggleOrder)
     self.orderBtn:initialise()
     self:addChild(self.orderBtn)
 
@@ -1702,6 +1711,7 @@ function SN2TerminalWindow:onCycleSort()
     self.sortBtn:setTitle(title)
     self.offset = 0
     self:refreshData()
+    self:saveWindowLayout()
 end
 
 function SN2TerminalWindow:onToggleOrder()
@@ -1709,6 +1719,7 @@ function SN2TerminalWindow:onToggleOrder()
     self.orderBtn:setTitle(self.ascending and sn2Text("UI_SN2_OrderAsc") or sn2Text("UI_SN2_OrderDesc"))
     self.offset = 0
     self:refreshData()
+    self:saveWindowLayout()
 end
 
 function SN2TerminalWindow:withdrawSelected(qty)
@@ -1898,6 +1909,9 @@ function SN2TerminalWindow.openWithTarget(playerNum, terminalTarget, wirelessIte
     local screenW = core:getScreenWidth()
     local screenH = core:getScreenHeight()
 
+    if SN2TerminalWindow.savedLayout == nil and SN2UIState and SN2UIState.getSection then
+        SN2TerminalWindow.savedLayout = SN2UIState.getSection("terminal")
+    end
     local saved = SN2TerminalWindow.savedLayout
     local useSaved = (saved and saved.v == 4)
     local craftExpanded = (not useSaved) or (saved.craftExpanded ~= false)
@@ -1935,6 +1949,20 @@ function SN2TerminalWindow.openWithTarget(playerNum, terminalTarget, wirelessIte
     y = math.max(0, math.min(y, screenH - h))
 
     local win = SN2TerminalWindow:new(x, y, w, h, playerNum or 0, terminalTarget, craftExpanded, storagePaneW, craftPaneW, wirelessItem)
+    if useSaved then
+        if saved.activeZone == "FRIDGE" or saved.activeZone == "NORMAL" then
+            win.activeZone = saved.activeZone
+        end
+        if type(saved.sortIndex) == "number" then
+            local si = math.floor(saved.sortIndex + 0.5)
+            if si >= 1 and si <= #SORT_MODES then
+                win.sortIndex = si
+            end
+        end
+        if type(saved.ascending) == "boolean" then
+            win.ascending = saved.ascending
+        end
+    end
     win:initialise()
     win:addToUIManager()
     win:setVisible(true)

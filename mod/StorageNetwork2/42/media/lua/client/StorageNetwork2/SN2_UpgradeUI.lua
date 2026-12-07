@@ -1,6 +1,7 @@
 require "ISUI/ISCollapsableWindow"
 require "ISUI/ISPanel"
 require "StorageNetwork2/SN2_NetClient"
+require "StorageNetwork2/SN2_UIState"
 
 SN2UpgradeWindow = ISCollapsableWindow:derive("SN2UpgradeWindow")
 SN2UpgradeWindow.instance = nil
@@ -108,7 +109,10 @@ function SN2UpgradeWindow:createChildren()
     self.topoList:initialise()
     self:addChild(self.topoList)
     local rh = self.resizable and self:resizeWidgetHeight() or 0
-    self:setHeight(y + listH + pad + rh)
+    local minNeededH = y + listH + pad + rh
+    if self.height < minNeededH then
+        self:setHeight(minNeededH)
+    end
     self:layoutChildren()
     self:refreshStatus(self.terminalObj)
 end
@@ -231,6 +235,9 @@ function SN2UpgradeWindow:render()
 end
 
 function SN2UpgradeWindow:close()
+    if SN2UIState and SN2UIState.saveWindowRect then
+        SN2UIState.saveWindowRect("upgrade", self)
+    end
     self:setVisible(false)
     self:removeFromUIManager()
     SN2UpgradeWindow.instance = nil
@@ -243,10 +250,14 @@ function SN2UpgradeWindow.openOrFocus(playerNum, terminalObj)
         return
     end
     local core = getCore()
-    local w = 480
-    local h = 230
-    local x = math.floor((core:getScreenWidth() - w) / 2)
-    local y = math.floor((core:getScreenHeight() - h) / 2)
+    local defW = 480
+    local defH = 230
+    local defX = math.floor((core:getScreenWidth() - defW) / 2)
+    local defY = math.floor((core:getScreenHeight() - defH) / 2)
+    local x, y, w, h = defX, defY, defW, defH
+    if SN2UIState and SN2UIState.restoreWindowRect then
+        x, y, w, h = SN2UIState.restoreWindowRect("upgrade", defX, defY, defW, defH, 420, 220)
+    end
     local win = SN2UpgradeWindow:new(x, y, w, h, playerNum, terminalObj)
     win:initialise()
     win:addToUIManager()

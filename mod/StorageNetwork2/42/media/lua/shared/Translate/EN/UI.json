@@ -248,5 +248,7 @@
     "UI_SN2_CraftErr_NOT_MEMBER": "You are not a member of this storage network.",
     "UI_SN2_CraftErr_SAFEHOUSE_DENIED": "This area is protected by another player's safehouse.",
     "UI_SN2_CraftErr_WIRELESS_DISABLED": "Wireless terminals are disabled on this server.",
-    "UI_SN2_CraftErr_WIRELESS_BATTERY_EMPTY": "Wireless terminal battery is empty."
+    "UI_SN2_CraftErr_WIRELESS_BATTERY_EMPTY": "Wireless terminal battery is empty.",
+    "UI_SN2_CtxDiscoOn": "Activate Disco Mode",
+    "UI_SN2_CtxDiscoOff": "Deactivate Disco Mode"
 }

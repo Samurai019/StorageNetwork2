@@ -37,6 +37,7 @@ require "Hotbar/ISHotbar"
 local OPEN_MAX_DIST = 3.5
 local DIR_ORDER = { "s", "e", "n", "w" }
 local trackedTerminals = {}
+local sn2DiscoRunning = false
 
 local DEVICE_META = {
     TERMINAL = {
@@ -83,15 +84,6 @@ local DEVICE_META = {
         solid = false,
     },
 }
-
-local function nextDirection(dir)
-    for i = 1, #DIR_ORDER do
-        if DIR_ORDER[i] == dir then
-            return DIR_ORDER[(i % #DIR_ORDER) + 1]
-        end
-    end
-    return "s"
-end
 
 local function parseSpriteMeta(spriteName)
     if not spriteName or spriteName == "" then return nil, nil, nil end
@@ -374,7 +366,15 @@ local function placeDeviceAtSquare(player, square, deviceType)
                 if player then player:Say(getText("UI_SN2_PlaceOccupied")) end
                 return
             end
-            crateYOffset = crateCount * 32
+            if crateCount > 0 then
+                local crateSpr = getSprite(StorageNetwork2.getDeviceBaseSprite("CRATE", "s", 0))
+                if ISMoveableSpriteProps and crateSpr then
+                    crateYOffset = ISMoveableSpriteProps.new(crateSpr):getTotalTableHeight(square) or 0
+                end
+                if crateYOffset <= 0 then
+                    crateYOffset = crateCount * 27
+                end
+            end
         else
             if findSolidDeviceOnSquare(square) then
                 if player then player:Say(getText("UI_SN2_PlaceOccupied")) end
@@ -455,71 +455,6 @@ local function placeDeviceAtSquare(player, square, deviceType)
     notifyRefreshAtSquare(square)
 end
 
-local function rotateDeviceObject(devObj)
-    if not devObj or not StorageNetwork2 then return end
-    local t = getSN2DeviceType(devObj)
-    if not t or not DEVICE_META[t].rotatable then return end
-    local md = devObj:getModData()
-    local curDir = md.sn2Dir or "s"
-    local newDir = nextDirection(curDir)
-
-    if t == "WORKBENCH" then
-        if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
-            SN2WorkbenchJobManager.stopAll()
-        end
-        local sq = devObj:getSquare()
-        local cell = getCell()
-        if not sq or not cell then return end
-        local spr = devObj:getSprite()
-        local _, sprDir, sprHalf = parseSpriteMeta(spr and spr:getName())
-        local half = sprHalf or (md.sn2Half or 0)
-        local d = sprDir or curDir
-        local dx, dy = getWorkbenchPairDelta(d, half)
-        local otherSq = cell:getGridSquare(sq:getX() + dx, sq:getY() + dy, sq:getZ())
-        local otherObj = otherSq and findWorkbenchOnSquare(otherSq) or nil
-        local anchorSq = (half == 0) and sq or otherSq
-        local anchorObj = (half == 0) and devObj or otherObj
-        local secondObj = (half == 0) and otherObj or devObj
-        local secondOldSq = (half == 0) and otherSq or sq
-        if not anchorSq or not anchorObj or not secondObj then return end
-
-        local ndx, ndy = getWorkbenchPairDelta(newDir, 0)
-        local secondNewSq = cell:getGridSquare(anchorSq:getX() + ndx, anchorSq:getY() + ndy, anchorSq:getZ())
-        if not secondNewSq or not secondNewSq:getFloor() then return end
-        if secondNewSq ~= secondOldSq and findSolidDeviceOnSquare(secondNewSq) then
-            return
-        end
-
-        if secondOldSq and secondNewSq ~= secondOldSq then
-            StorageNetwork2.removeWorkbenchLightAtSquare(secondOldSq)
-            if isClient() and secondOldSq.transmitRemoveItemFromSquare then
-                secondOldSq:transmitRemoveItemFromSquare(secondObj)
-            end
-            secondOldSq:RemoveTileObject(secondObj)
-            secondOldSq:RecalcProperties()
-            secondOldSq:RecalcAllWithNeighbours(true)
-
-            secondNewSq:AddSpecialObject(secondObj)
-            secondNewSq:RecalcProperties()
-            secondNewSq:RecalcAllWithNeighbours(true)
-            if isClient() and secondObj.transmitCompleteItemToServer then
-                secondObj:transmitCompleteItemToServer()
-            end
-        end
-
-        initSN2ObjectMetadata(anchorObj, "WORKBENCH", newDir, 0)
-        initSN2ObjectMetadata(secondObj, "WORKBENCH", newDir, 1)
-        notifyRefreshAtSquare(anchorSq)
-        if secondOldSq and secondOldSq ~= secondNewSq then
-            notifyRefreshAtSquare(secondOldSq)
-        end
-        return
-    end
-
-    md.sn2Dir = newDir
-    notifyRefreshAtSquare(devObj:getSquare())
-end
-
 local function removeDeviceObject(player, devObj)
     if not devObj then return end
     local t = getSN2DeviceType(devObj)
@@ -571,6 +506,10 @@ local function removeDeviceObject(player, devObj)
             return
         end
         trackedTerminals[devObj] = nil
+        if StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(devObj) then
+            StorageNetwork2.toggleDiscoMode(devObj)
+            sn2DiscoRunning = StorageNetwork2.hasAnyDiscoActive and StorageNetwork2.hasAnyDiscoActive() or false
+        end
         if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
             SN2WorkbenchJobManager.stopJob(devObj, nil)
         end
@@ -686,17 +625,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 end
             end
         end
-        local ok = origCanPlaceInternal(self, _character, _square, _item, _forceTypeObject)
-        if ok and _square then
-            local placingType, _ = parseSpriteMeta(self.spriteName)
-            if placingType == "CRATE" then
-                local crateCount, _ = countCratesAndCheckOthersOnSquare(_square)
-                if crateCount > 0 then
-                    self.yOffsetCursor = crateCount * 32
-                end
-            end
-        end
-        return ok
+        return origCanPlaceInternal(self, _character, _square, _item, _forceTypeObject)
     end
 
     local origPickUpInternal = ISMoveableSpriteProps.pickUpMoveableInternal
@@ -710,6 +639,10 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return nil
             end
             trackedTerminals[_object] = nil
+            if StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(_object) then
+                StorageNetwork2.toggleDiscoMode(_object)
+                sn2DiscoRunning = StorageNetwork2.hasAnyDiscoActive and StorageNetwork2.hasAnyDiscoActive() or false
+            end
             if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
                 SN2WorkbenchJobManager.stopJob(_object, nil)
             end
@@ -816,6 +749,10 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                 return 0
             end
             trackedTerminals[_object] = nil
+            if StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(_object) then
+                StorageNetwork2.toggleDiscoMode(_object)
+                sn2DiscoRunning = StorageNetwork2.hasAnyDiscoActive and StorageNetwork2.hasAnyDiscoActive() or false
+            end
             if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopJob then
                 SN2WorkbenchJobManager.stopJob(_object, nil)
             end
@@ -963,7 +900,8 @@ local function onSN2EveryOneMinute()
         if not sq then
             table.insert(stale, termObj)
         elseif not SN2TransferFlicker.isActive(termObj)
-                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(termObj)) then
+                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(termObj))
+                and not (StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(termObj)) then
             StorageNetwork2.refreshNetworkAtSquare(sq)
         end
     end
@@ -972,8 +910,22 @@ local function onSN2EveryOneMinute()
     end
 end
 
+local function onSN2DiscoTick()
+    if not sn2DiscoRunning then return end
+    if StorageNetwork2 and StorageNetwork2.tickDiscoModes then
+        StorageNetwork2.tickDiscoModes()
+        sn2DiscoRunning = StorageNetwork2.hasAnyDiscoActive and StorageNetwork2.hasAnyDiscoActive() or false
+    else
+        sn2DiscoRunning = false
+    end
+end
+
 local function onSN2GameStart()
     trackedTerminals = {}
+    sn2DiscoRunning = false
+    if StorageNetwork2 and StorageNetwork2.clearDiscoModes then
+        StorageNetwork2.clearDiscoModes()
+    end
     if SN2Net and SN2Net.resetAll then
         SN2Net.resetAll()
     end
@@ -1186,7 +1138,8 @@ function SN2_TryOpenPhysicalTerminal(playerNum, targetObj)
 
     local st = StorageNetwork2.inspectTerminalState(targetObj)
     if not SN2TransferFlicker.isActive(targetObj)
-            and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(targetObj)) then
+            and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(targetObj))
+            and not (StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(targetObj)) then
         notifyRefreshAtSquare(tSq)
     end
 
@@ -1232,7 +1185,8 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
     if solidObj and solidType == "TERMINAL" and StorageNetwork2 then
         local st = StorageNetwork2.inspectTerminalState(solidObj)
         if not SN2TransferFlicker.isActive(solidObj)
-                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(solidObj)) then
+                and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(solidObj))
+                and not (StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(solidObj)) then
             notifyRefreshAtSquare(solidObj:getSquare())
         end
 
@@ -1403,9 +1357,14 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
             subMenu:addOption(getText("UI_SN2_CtxPlaceCable"), targetSq, function(sq) placeDeviceAtSquare(player, sq, "CABLE") end)
         end
 
-        if solidObj and solidType and DEVICE_META[solidType].rotatable then
-            subMenu:addOption(getText("UI_SN2_CtxRotateDevice"), solidObj, function(obj)
-                rotateDeviceObject(obj)
+        if solidObj and solidType == "TERMINAL" and StorageNetwork2 and StorageNetwork2.toggleDiscoMode then
+            local discoOn = StorageNetwork2.isDiscoMode and StorageNetwork2.isDiscoMode(solidObj)
+            subMenu:addOption(getText(discoOn and "UI_SN2_CtxDiscoOff" or "UI_SN2_CtxDiscoOn"), solidObj, function(obj)
+                local active = StorageNetwork2.toggleDiscoMode(obj)
+                sn2DiscoRunning = StorageNetwork2.hasAnyDiscoActive and StorageNetwork2.hasAnyDiscoActive() or false
+                if not active and SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+                    notifyRefreshAtSquare(obj:getSquare())
+                end
             end)
         end
 
@@ -1514,6 +1473,7 @@ end
 Events.OnSave.Add(onSN2Save)
 Events.LoadGridsquare.Add(onSN2LoadGridsquare)
 Events.EveryOneMinute.Add(onSN2EveryOneMinute)
+Events.OnTick.Add(onSN2DiscoTick)
 Events.OnFillWorldObjectContextMenu.Add(onSN2FillWorldContextMenu)
 Events.OnFillInventoryObjectContextMenu.Add(onSN2FillInventoryContextMenu)
 

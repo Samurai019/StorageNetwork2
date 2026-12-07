@@ -7,6 +7,7 @@ require "TimedActions/ISBaseTimedAction"
 require "TimedActions/ISTimedActionQueue"
 require "Entity/TimedActions/ISHandcraftAction"
 require "StorageNetwork2/SN2_NetClient"
+require "StorageNetwork2/SN2_UIState"
 
 -- ============================================================
 -- SN2_CraftUI.lua: Direct Terminal Crafting UI & Action Chain
@@ -2371,15 +2372,26 @@ end
 -- Control Callbacks
 -- ============================================================
 
+function SN2CraftWindow:saveCraftPrefs()
+    if SN2UIState and SN2UIState.setSection then
+        SN2UIState.setSection("craft", {
+            onlyCraftable = self.onlyCraftable == true,
+            categoryFilter = self.categoryFilter or "ALL",
+        })
+    end
+end
+
 function SN2CraftWindow:onCategoryChange()
     if not self.catCombo then return end
     local data = self.catCombo:getOptionData(self.catCombo.selected)
     self.categoryFilter = data or "ALL"
+    self:saveCraftPrefs()
     self:refreshRecipes(true)
 end
 
 function SN2CraftWindow:onToggleOnlyCraftable()
     self.onlyCraftable = not self.onlyCraftable
+    self:saveCraftPrefs()
     self:refreshRecipes(true)
 end
 
@@ -2970,8 +2982,9 @@ function SN2CraftWindow:new(x, y, width, height, playerNum, terminalObj, wireles
     o.wirelessItem = wirelessItem
     o.backgroundColor = { r = 0.04, g = 0.04, b = 0.05, a = 0.35 }
     o.borderColor = { r = 0.36, g = 0.36, b = 0.40, a = 0.65 }
-    o.categoryFilter = "ALL"
-    o.onlyCraftable = false
+    local savedCraft = SN2UIState and SN2UIState.getSection and SN2UIState.getSection("craft") or nil
+    o.categoryFilter = (savedCraft and type(savedCraft.categoryFilter) == "string" and savedCraft.categoryFilter ~= "") and savedCraft.categoryFilter or "ALL"
+    o.onlyCraftable = (savedCraft and savedCraft.onlyCraftable == true) or false
     o.hasWorkbench = false
     o.workbenchCount = 0
     o.craftQty = 1

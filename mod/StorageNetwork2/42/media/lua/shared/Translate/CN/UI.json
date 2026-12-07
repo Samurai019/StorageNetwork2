@@ -248,5 +248,7 @@
     "UI_SN2_CraftErr_NOT_MEMBER": "你不是该存储网络的成员，无法使用终端合成。",
     "UI_SN2_CraftErr_SAFEHOUSE_DENIED": "该区域受他人安全屋保护，无法在此合成。",
     "UI_SN2_CraftErr_WIRELESS_DISABLED": "服务器当前已禁用无线终端。",
-    "UI_SN2_CraftErr_WIRELESS_BATTERY_EMPTY": "无线终端电量已耗尽，请充电或更换电池。"
+    "UI_SN2_CraftErr_WIRELESS_BATTERY_EMPTY": "无线终端电量已耗尽，请充电或更换电池。",
+    "UI_SN2_CtxDiscoOn": "激活舞厅模式",
+    "UI_SN2_CtxDiscoOff": "关闭舞厅模式"
 }
