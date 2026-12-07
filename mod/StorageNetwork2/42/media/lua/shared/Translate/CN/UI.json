@@ -247,7 +247,6 @@
     "UI_SN2_CraftErr_WORKBENCH_BUSY": "该网络的工作台正在执行任务，请等待完成后再试。",
     "UI_SN2_CraftErr_NOT_MEMBER": "你不是该存储网络的成员，无法使用终端合成。",
     "UI_SN2_CraftErr_SAFEHOUSE_DENIED": "该区域受他人安全屋保护，无法在此合成。",
-    "UI_SN2_CraftErr_NO_WORKBENCH": "当前网络未连接可用的智能工作台。",
     "UI_SN2_CraftErr_WIRELESS_DISABLED": "服务器当前已禁用无线终端。",
     "UI_SN2_CraftErr_WIRELESS_BATTERY_EMPTY": "无线终端电量已耗尽，请充电或更换电池。"
 }
