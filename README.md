@@ -1,100 +1,94 @@
+**English** | [简体中文](README_CN.md)
+
 # StorageNetwork2
+
+<p align="center">
+  <img src="mod/StorageNetwork2/42/poster.png" alt="StorageNetwork2 Cover" width="360" />
+</p>
 
 A high-performance **AE2-style (Applied Energistics 2) virtual item storage network** mod for **Project Zomboid (Build 42+)**, powered by the [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) Java Agent framework.
 
-## Why Java + ZombieBuddy?
+- **Current Version**: `v1.0.0`
+- **Target Game**: Project Zomboid **Build 42+**
+- **Required Dependency**: [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) (`>= 2.0.0`)
+- **Steam Workshop**: [StorageNetwork2 (Workshop ID: 3852323924)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852323924) (`Mod ID: StorageNetwork2`)
 
-Pure Lua storage mods in Project Zomboid struggle with large item counts due to Kahlua VM overhead and per-item `InventoryItem` allocations. StorageNetwork2 moves item indexing, search, sorting, serialization, food spoilage math, and binary persistence to native Java 25, while keeping the Lua terminal UI lightweight via virtual paging (`< 1ms` queries).
-
----
-
-## Development Progress (研发进度)
-
-### Completed (已完成并通过游戏内实测)
-
-- **v0.1.0 — Core Virtual Storage Engine**
-  - Two-tier Java storage engine (`StorageVault`): **Pure Stack** for plain items + **Lossless Native Snapshot** (`saveWithSize` / `loadItem`) for stateful items (weapons, attachments, fluids, containers, ModData, durability/uses)
-  - Automatic fresh unique item ID regeneration on withdraw (prevents `container already has id` errors)
-  - Recursive unreduced total weight calculation for containers (prevents backpack weight-reduction exploits)
-  - Fast Java-side multi-keyword search, category filter, sorting (`count / name / category / weight`), and windowed paging
-  - Atomic per-save binary persistence (`<current_save>/StorageNetwork2.dat`, backward-compatible across v1/v2/v3)
-  - Player key ring protection during bulk deposits
-  - Resizable Lua Terminal UI with draggable column header dividers (`Name | Category | Weight | Count`), `Ctrl+Click` multi-select, `Shift+Click` range select, double-click quick withdraw, and B42 JSON translations (`CN` / `EN`)
-
-- **v0.2.0 — Physical Terminal, Power, Weight Upgrades & Modules**
-  - **Physical Terminal Furniture**: Uses vanilla desktop computer sprite (`appliances_com_01_72`); removed global hotkey; requires right-clicking a placed terminal within range (auto-closes when walking away or losing power); save-wide shared network across multiple terminals
-  - **Electricity Requirement**: Requires active grid power or generator coverage to open and operate
-  - **Contextual Deposit**: Inventory right-click `"放入终端"` option only appears while the terminal UI is open
-  - **5-Tier Weight Capacity Upgrades**: `100 → 300 → 1000 → 3000 → 10000 kg` with strict overweight rejection (currently 1x `Base.Nails` per tier for testing)
-  - **Preservation Module (2-Stage Upgrade)**:
-    - `Lv.0` Ambient: settles real decay on withdraw using sandbox `FoodRotSpeed`
-    - `Lv.1` Fridge: settles decay on withdraw using exact B42 sandbox `FridgeFactor` × `FoodRotSpeed` (zero background tick cost)
-    - `Lv.2` Freezer: zero food decay (syncs `lastAged` on withdraw)
-  - **Trash Module**: Unlocks a red **`删除选中`** button in the terminal with native Yes/No confirmation modal (`ISModalDialog`) for permanent deletion
-
-- **v0.3.0 — Furniture Absorption Upgrades, Dual Zones & Drag-and-Drop**
-  - **Unlimited Furniture-Based Capacity Upgrades (`FurnitureAnalyzer`)**: Automatically inspects `Moveable` furniture sprite properties (`IsoSpriteManager` + `PropertyContainer`) to work with both vanilla and modded furniture
-  - **Normal Storage Zone**: Base `100` capacity + unlimited `50%` capacity expansion by consuming ordinary container furniture from inventory (neutral dark UI theme, ambient decay)
-  - **Dedicated Fridge Zone Tab**: Base `0` capacity + unlimited `50%` capacity expansion by consuming fridge/freezer furniture (`ContainerCapacity + FreezerCapacity`, with vanilla `15` default fallback); exclusive ice-blue UI theme; settles spoilage strictly using B42 sandbox `FridgeFactor × FoodRotSpeed` (removed separate freezer tier)
-  - **Trash Module**: Consuming 1 trash bin furniture permanently unlocks the red **`删除选中`** button with Yes/No confirmation modal (`ISModalDialog`)
-  - **Upgrade Info Panel**: Displays Normal/Fridge capacities, human-readable sandbox preservation effectiveness (e.g. `永不腐坏` / `正常 · 腐烂速度 20%`), scrollable log of all consumed furniture, and unlock guide
-  - **Drag-and-Drop Deposit**: Drag items from inventory or nearby containers directly onto the terminal list (with glowing drop highlight) or directly onto the Normal/Fridge tab buttons
-  - **Save Format v4**: Stores dual-zone items, unlimited bonuses, trash unlock state, and consumed furniture history (backward-compatible with v1/v2/v3)
-
-- **v0.4.0 — Custom 4-Direction Realistic Terminal Sprites & World Interaction**
-  - **Custom 1993 Retro Mainframe Server Terminal Sprites (`128×256` 2:1 Isometric)**: 8 transparent PNG sprites under `42/media/textures/SN2/` covering all 4 directions (`S / E / N / W`) × Powered ON (luminous teal CRT screen + drive bay LEDs) / Powered OFF (dark unlit CRT glass), grounded with subtle contact shadow
-  - **Java Sprite Registrar (`TerminalSpriteRegistry`)**: Automatically registers all 8 sprites into `IsoSpriteManager` on game start with `solidtrans`, `BlocksPlacement`, and `Facing` properties (blocks character movement and prevents other furniture from stacking on the same tile)
-  - **In-Place 4-Way Rotation & Live Power Visuals**: Right-click terminal to rotate across all 4 directions; automatically switches ON/OFF sprites when grid/generator power changes
-  - **Full-Height Right-Click Picking**: Clicking either the lower drive bays or upper CRT screen area opens the terminal context menu
-
-- **v0.5.0 — Physical Smart Storage Network, B42 Build Menu, Moveables/Dismantle, Timed Transfers & Dynamic LEDs**
-  - **Removed Furniture Absorption**: Replaced inventory furniture consumption with a physical, modular AE2-style device network
-  - **5 Custom 1993 Retro-Industrial Network Devices** (none expose vanilla `ItemContainer`s):
-    - **Storage Terminal (`TERMINAL`)**: Independent per-terminal network host (base `0` capacity, max `1` terminal per connected network, must be emptied before pickup or dismantling); terminal-centralized power
-    - **Smart Crate (`CRATE`)**: `+80` Normal zone capacity per connected crate; vertically stackable up to 3 high (`Surface=32`, `+240` per tile) with B42 3D depth texture
-    - **Smart Fridge (`FRIDGE`)**: 4-way rotatable; `+40` Fridge zone capacity per connected fridge (uses sandbox `FridgeFactor × FoodRotSpeed`)
-    - **Smart Incinerator (`INCINERATOR`)**: 4-way rotatable; enables the terminal's red **`删除选中`** button when connected
-    - **Smart Cable (`CABLE`)**: Non-blocking floor overlay conduit with 16-state N/E/S/W auto-tiling for bridging across rooms/doors
-  - **Overload & Conflict Protection**: Disconnecting crates enters `Overload` (withdraw/delete still allowed, deposits blocked, never drops items); linking `> 1` terminal flags `Conflict`
-  - **Vanilla Timed Actions**: Depositing and withdrawing queue `ISBaseTimedAction` (`SN2DepositAction` / `SN2WithdrawAction`) matching B42 transfer speed, light-item (`<= 0.1` wt) batching, and traits
-  - **4-State Dynamic Device Lighting**: Overlay LED masks render **OFF** (unpowered), **Green** (online), **Red** (overload or multi-terminal conflict), and **Zone-Specific Random Blue Flicker** (only Crates blink on Normal zone transfers, only Fridges blink on Fridge zone transfers; Terminal/Cable/Incinerator stay steady)
-  - **Native B42 Build Menu & Moveables Integration**:
-    - All 5 devices are buildable directly from the B42 **Build Menu → Electrical** category (`SN2_Entities.txt` + `xuiSkin` icons, 4-way rotation preview, crate stacking, unified `Mechanics 4 + Electricity 3` for the 4 main devices and `Electricity 2` for Smart Cable, any-color light bulb input)
-    - Full native Moveables **Pickup / Place / Rotate / Dismantle (`CanScrap`)** support with custom 64×64 item icons (`SN2_Items.txt`), strict non-empty Terminal protection across all removal paths, and instant topology/light refresh
-  - **Compact Network Topology Status Window**: Clean per-network device summary and capacity readout
-  - **Debug Placement Submenu**: World right-click `[SN2 Debug] Storage Network Devices` submenu for spawning test items, placing, rotating, and removing devices
-
-- **v0.6.0 — Integrated Terminal Crafting, 2×1 Smart Workbench & Sandbox Options**
-  - **Embedded Terminal Crafting Panel**: Resizable split-pane crafting UI integrated inside the Terminal window, querying recipes across player inventory, nearby containers, and both Normal/Fridge network zones with category filter, favorites, alternative tool/ingredient picker, and timed material staging/return
-  - **2×1 Smart Workbench (`WORKBENCH`)**: Rotatable 2-tile workbench with working spark animation, local light source, **Assist Mode** (player-driven speed boost) and **Delegated Mode** (autonomous background production), plus dedicated sandbox options (`RequirePower`, `TerminalInteractRange`, `TransferTimePercent`, `CrateCapacity`, `FridgeCapacity`, `MaxWorkbenches`, `WorkbenchEfficiencyPercent`, `DelegatedGrantXp`) and `-debug`-gated debug menu
-
-- **v0.7.0 — Smart Wireless Station, Personal Wireless Terminal, Backup Battery Power & Click-to-Open**
-  - **Smart Wireless Station (`WIRELESS_STATION`) & Smart Personal Wireless Terminal (`SmartWirelessTerminal`)**: Realistic 1993 retro-industrial base station (Build Menu → Electrical) and handheld communicator (Craft Menu → Electrical, uses vanilla `Base.Battery`, supports belt attachment & hotbar hotkey toggle, inventory right-click & double-click open)
-  - **Map-Wide Remote Access Across Unloaded Chunks (Save Format v7)**: Persists per-network topology snapshots (`tx, ty, tz`, connected devices, power/generator state, backup battery) so bound wireless terminals operate seamlessly anywhere on the map with `[Remote Cached]` status when home chunks are unloaded, plus sandbox options `EnableWirelessTerminal` and `WirelessBatteryDrainPerKg`
-  - **Physical Terminal Backup Battery Power**: Main Storage Terminals accept `Base.Battery` (1× / 200 wt) or Car Batteries (`CarBattery1/2/3`, 10× / 2000 wt) via right-click for emergency weight-based power (empty small batteries auto-consume; empty car batteries remain removable for recharging)
-  - **Left-Click Open & Screen-Space Picking**: Left-clicking anywhere on a placed Storage Terminal (drive bays, keyboard ledge, or CRT screen) opens it directly like vanilla stations, with screen-space isometric hit-testing across adjacent overlapping tiles
-
-### Planned Next (后续计划)
-
-- **Washer & Dryer Module (自动洗涤与烘干模块)**: Networked laundry device to clean blood, dirt, and wetness from stored clothing
-- **Optional Future Extensions**: Power consumption / generator load, multiplayer sync
+> [!WARNING]
+> **Notice**
+> - This mod has only received limited single-player testing. Although multiplayer is supported, bugs may still exist—please use with caution, especially on dedicated servers.
+> - *99% of this mod was built by **Gemini 4 Neon**—and yes, I single-handedly came up with the name!*
 
 ---
 
-## Requirements
+## Overview & Why Java + ZombieBuddy?
 
-- Project Zomboid **Build 42+**
-- [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) installed and enabled
-- **Java 25** & **Gradle 9+** (for building from source)
+Tired of rummaging through dozens of crates and watching your FPS drop as base loot piles up?
 
-## Build & Deploy
+Inspired by Minecraft's **Applied Energistics 2 (AE2)** and **Refined Storage**, **StorageNetwork2** moves item indexing, search, sorting, serialization, food spoilage math, and binary persistence to native **Java 25** via ZombieBuddy, while keeping the Lua terminal UI lightweight through virtual paging (`< 1ms` queries).
 
-1. Copy `gradle.properties.example` to `gradle.properties` and set your local `pzDir`, `zbJar`, and `pzModsDir`.
-2. Build the mod JAR:
-   ```bash
-   gradle build
-   ```
-3. Deploy directly to your local Project Zomboid `mods/` folder:
-   ```bash
-   gradle installToGame
-   ```
+Unlike container-scanning mods that rely on Kahlua VM loops over dozens of physical crates, your items are maintained in a unified virtual ledger—no endless crate hunting and no container-induced lag.
+
+---
+
+## Key Features (`v1.0.0`)
+
+- **Dual-Zone Virtual Storage**: Separate **General** and **Refrigerated** zones supporting instant multi-keyword search, category filtering, sorting (`count / name / category / weight`), multi-select / range-select, timed stack transfers, and drag-and-drop deposits.
+- **Lossless Native Item Engine**: Two-tier storage (`Pure Stack` for plain items + lossless `saveWithSize`/`loadItem` native snapshots for stateful gear, attachments, fluids, containers, ModData, and durability), automatic unique ID regeneration on withdraw, and true recursive container weight calculation.
+- **Integrated Crafting Terminal**: Reads both vanilla and modded recipes directly, pulling ingredients from your inventory and the network automatically; borrowed tools are returned after crafting, and crafted outputs can go to your inventory or straight into storage.
+- **2×1 Smart Workbench Automation**: Unlocks **Assisted Crafting** (faster manual crafting at the terminal) and **Autonomous / Delegated Crafting** (queue recipes and walk away while the workbench crafts in the background with spark effects and deposits outputs into the network).
+- **Multiplayer & Member Permissions**: Server-authoritative sync across network owners and invited members, with dynamic team-averaged capacity bonuses from **Organized (`+30%`)** and **Disorganized (`-30%`)** traits.
+- **Backup Battery Power & Wireless Access**: Slot small batteries (`Base.Battery`) or car batteries (`CarBattery1/2/3`) directly into Terminals for emergency power, and pair a **Smart Wireless Station** with a **Smart Personal Wireless Terminal** for map-wide remote access even across unloaded chunks.
+- **Persistent UI State**: Remembers window positions, sizes, crafting panel expanded state, column widths, split widths, active zone, and filter/sort preferences across sessions (`StorageNetwork2_ui_state.ini`).
+- **Sandbox Options & Debug Easter Egg**: Configure power requirements, crate/fridge capacities, workbench efficiency & limits, wireless toggle & battery drain, and toggle **Disco Mode** (RGB lighting) from the Terminal right-click menu in `-debug` mode.
+
+---
+
+## Devices & Items
+
+All devices can be built from the vanilla **Build 42 Build Menu (Electrical)** and picked up, placed, rotated, or dismantled using the vanilla Moveables tool.
+
+| Device / Item | Role | Details |
+| :--- | :--- | :--- |
+| **Smart Storage Terminal** | Core Controller | Requires power (grid, generator, or backup battery). Opens storage/crafting UI, topology & member panels, and binds wireless terminals (`1` per network). |
+| **Smart Crate** | General Storage | Adds **`+80`** General capacity by default (configurable). Stackable up to **3 high** on the same tile (`+240` per stack). |
+| **Smart Fridge** | Cold Storage | Adds **`+40`** Refrigerated capacity by default (configurable). Preserves perishables using your save's Sandbox refrigeration setting (`FridgeFactor × FoodRotSpeed`). |
+| **Smart Incinerator** | Waste Disposal | Connecting at least `1` unlocks **Delete Selected** at the bottom of the Terminal for permanent cleanup. |
+| **Smart Workbench (`2×1`)** | Automated Crafting | Two-tile industrial bench unlocking **Assisted** and **Autonomous** crafting modes in the Terminal. |
+| **Smart Cable** | Network Conduit | Non-blocking floor conduit with 4-way auto-tiling and automatic under-device stubs for bridging rooms and floors. |
+| **Smart Wireless Station** | Map-Wide Relay | Enables remote wireless access for players bound to that network while powered. |
+| **Smart Personal Wireless Terminal** | Handheld Access | Equip on belt or keep in inventory; insert a battery and right-click your home Terminal to bind, then open the full network anywhere (consumes battery per kg transferred). |
+
+---
+
+## Installation (Players)
+
+1. Subscribe to **[ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy)** (`>= 2.0.0`) and **[StorageNetwork2](https://steamcommunity.com/sharedfiles/filedetails/?id=3852323924)** on the Steam Workshop.
+2. Enable both **ZombieBuddy** and **StorageNetwork2** in your Build 42 Mod Manager (making sure ZombieBuddy loads cleanly).
+3. If migrating an existing save or testing on multiplayer, back up your save first and report any issues with your `Zomboid/console.txt` log to [GitHub Issues](https://github.com/Samurai019/StorageNetwork2/issues).
+
+---
+
+## Build & Deploy (Developers)
+
+- **Requirements**: Java **25**, Gradle **9+**, Project Zomboid **Build 42+**, `ZombieBuddy.jar`
+- **Steps**:
+  1. Copy `gradle.properties.example` to `gradle.properties` and configure `pzDir`, `zbJar`, and `pzModsDir`.
+  2. Build the Java backend JAR and package it into `mod/StorageNetwork2/42/media/java/`:
+     ```bash
+     gradle build
+     ```
+  3. Deploy the complete mod directly to your local `Zomboid/mods/StorageNetwork2` directory:
+     ```bash
+     gradle installToGame
+     ```
+
+---
+
+## Changelog Highlights
+
+- **`v1.0.0`** — Persistent UI window layout & state memory (`SN2_UIState.lua`), realistic 3D Smart Fridge remake (`SN2_Devices.pack`), vanilla surface-height Smart Crate stacking fix, Debug **Disco Mode** RGB lighting easter egg, and in-game mod `poster.png` for Workshop release.
+- **`v0.8.0–v0.9.x`** — Multiplayer support with server-authoritative sync, member invitation & permission management, team-averaged Organized/Disorganized capacity bonuses, and 2×1 Workbench sprite/tile alignment.
+- **`v0.7.0`** — Smart Wireless Station, Smart Personal Wireless Terminal, map-wide cached remote access across unloaded chunks, Terminal backup battery power (`Base.Battery` / Car Batteries), and left-click screen-space Terminal picking.
+- **`v0.6.0`** — Integrated Terminal Crafting panel, 2×1 Smart Workbench (Assist + Delegated crafting), and Sandbox Options.
+- **`v0.5.0`** — Physical modular AE2-style device network (`Terminal`, `Crate`, `Fridge`, `Incinerator`, `Cable`), B42 Build Menu & Moveables integration, timed transfer actions, and 4-state dynamic LED overlays.
+- **`v0.1.0–v0.4.0`** — Core Java 25 `StorageVault` engine, dual-zone storage with food spoilage settlement, drag-and-drop deposits, and custom 4-direction isometric Terminal sprites.
