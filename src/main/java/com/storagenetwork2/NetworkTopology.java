@@ -102,6 +102,9 @@ public final class NetworkTopology {
         public boolean powered = false;
         public IsoObject hostTerminal = null;
         public String hostNetworkId = "";
+        public double baseNormalMaxWeight = 0.0;
+        public double baseFridgeMaxWeight = 0.0;
+        public double capacityMultiplier = 1.0;
         public double normalMaxWeight = 0.0;
         public double fridgeMaxWeight = 0.0;
         public boolean hasIncinerator = false;
@@ -189,8 +192,14 @@ public final class NetworkTopology {
         if (rawId instanceof String id && !id.isEmpty()) {
             return id;
         }
+        if (vaultMgr == null || SN2NetMode.isClient()) {
+            return "";
+        }
         String assigned = vaultMgr.claimLegacyOrAllocate();
         md.rawset("sn2NetworkId", assigned);
+        if (SN2NetMode.isServer()) {
+            obj.transmitModData();
+        }
         return assigned;
     }
 
@@ -254,7 +263,7 @@ public final class NetworkTopology {
     }
 
     public static synchronized void removeWorkbenchLightAtSquare(IsoGridSquare sq) {
-        if (sq == null) return;
+        if (sq == null || SN2NetMode.isHeadlessServer()) return;
         SquareKey key = new SquareKey(sq.getX(), sq.getY(), sq.getZ());
         IsoLightSource existing = WORKBENCH_LIGHTS.remove(key);
         if (existing != null) {
@@ -269,7 +278,7 @@ public final class NetworkTopology {
     }
 
     public static synchronized void syncWorkbenchLight(IsoGridSquare sq, boolean lit) {
-        if (sq == null) return;
+        if (sq == null || SN2NetMode.isHeadlessServer()) return;
         IsoCell cell = sq.getCell();
         if (cell == null) return;
         SquareKey key = new SquareKey(sq.getX(), sq.getY(), sq.getZ());
@@ -517,13 +526,27 @@ public final class NetworkTopology {
                 continue;
             }
             for (DeviceRef ref : devs) {
-                if (ref.object != null) {
+                if (ref.object != null && !SN2NetMode.isClient()) {
                     KahluaTable md = ref.object.getModData();
                     if (md != null) {
-                        md.rawset("sn2Type", ref.type);
-                        md.rawset("sn2Dir", ref.dir);
+                        boolean mdChanged = false;
+                        if (!ref.type.equals(md.rawget("sn2Type"))) {
+                            md.rawset("sn2Type", ref.type);
+                            mdChanged = true;
+                        }
+                        if (!ref.dir.equals(md.rawget("sn2Dir"))) {
+                            md.rawset("sn2Dir", ref.dir);
+                            mdChanged = true;
+                        }
                         if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(ref.type)) {
-                            md.rawset("sn2Half", (double) ref.half);
+                            Object hRaw = md.rawget("sn2Half");
+                            if (!(hRaw instanceof Number hn) || hn.intValue() != ref.half) {
+                                md.rawset("sn2Half", (double) ref.half);
+                                mdChanged = true;
+                            }
+                        }
+                        if (mdChanged && SN2NetMode.isServer()) {
+                            ref.object.transmitModData();
                         }
                     }
                 }
@@ -599,6 +622,9 @@ public final class NetworkTopology {
                     } else if (hostMd != null) {
                         hostMd.rawset("sn2BackupBatCharge", batCharge);
                     }
+                    if (SN2NetMode.isServer()) {
+                        host.object.transmitModData();
+                    }
                 }
             }
             info.backupBatteryCharge = batCharge;
@@ -610,8 +636,16 @@ public final class NetworkTopology {
             info.usingBackupBattery = (!hasExternalPower) && (batCharge > 0.0001);
         }
         if (!info.conflict) {
-            info.normalMaxWeight = info.crates.size() * SN2SandboxConfig.getCrateCapacity();
-            info.fridgeMaxWeight = info.fridges.size() * SN2SandboxConfig.getFridgeCapacity();
+            double baseNormal = info.crates.size() * SN2SandboxConfig.getCrateCapacity();
+            double baseFridge = info.fridges.size() * SN2SandboxConfig.getFridgeCapacity();
+            double mult = (vaultMgr != null && !info.hostNetworkId.isEmpty())
+                    ? vaultMgr.getCapacityMultiplier(info.hostNetworkId)
+                    : 1.0;
+            info.baseNormalMaxWeight = baseNormal;
+            info.baseFridgeMaxWeight = baseFridge;
+            info.capacityMultiplier = mult;
+            info.normalMaxWeight = Math.round(baseNormal * mult * 100.0) / 100.0;
+            info.fridgeMaxWeight = Math.round(baseFridge * mult * 100.0) / 100.0;
             info.hasIncinerator = !info.incinerators.isEmpty();
             info.hasWorkbench = !info.workbenches.isEmpty();
             info.workbenchCount = info.workbenches.isEmpty()
@@ -650,6 +684,10 @@ public final class NetworkTopology {
             return DeviceSpriteRegistry.LIGHT_RED;
         }
         return DeviceSpriteRegistry.LIGHT_GREEN;
+    }
+
+    public static void invalidateScanCache() {
+        TOPOLOGY_SCAN_CACHES.clear();
     }
 
     public static TopologyInfo refreshComponentVisuals(IsoGridSquare sq, NetworkVaultManager vaultMgr) {
@@ -733,6 +771,71 @@ public final class NetworkTopology {
             }
         }
         pruneStaleWorkbenchTracking(cell);
+    }
+
+    /**
+     * Client-side visual sync helper used when receiving MP server broadcasts:
+     * applies LED overlays, floor-attached cable stubs, and workbench lamp lights locally
+     * without reading or mutating any client-side NetworkVaultManager state.
+     */
+    public static void syncClientVisualsAtSquare(IsoGridSquare sq, String lightMode, boolean wbPowered) {
+        if (sq == null || SN2NetMode.isHeadlessServer()) return;
+        String resolvedLight = (lightMode != null && !lightMode.isEmpty()) ? lightMode : DeviceSpriteRegistry.LIGHT_OFF;
+        TopologyInfo info = scanFromSquareInternal(sq, null);
+        Set<IsoGridSquare> syncedFloors = new HashSet<>();
+        for (DeviceRef dev : info.allDevices) {
+            if (dev.square == null) continue;
+            if (DeviceSpriteRegistry.TYPE_WORKBENCH.equals(dev.type)) {
+                DeviceSpriteRegistry.applyLedOverlayByName(
+                        dev.object,
+                        DeviceSpriteRegistry.workbenchLedSpriteName(dev.dir, dev.half),
+                        resolvedLight
+                );
+                syncWorkbenchLight(dev.square, wbPowered);
+                if (syncedFloors.add(dev.square)) {
+                    DeviceSpriteRegistry.syncDeviceFloorCableStub(
+                            dev.square,
+                            computeDeviceCableStubMask(dev.square),
+                            resolvedLight
+                    );
+                }
+            } else {
+                int mask = DeviceSpriteRegistry.TYPE_CABLE.equals(dev.type)
+                        ? computeCableMask(dev.square)
+                        : 0;
+                DeviceSpriteRegistry.applyOverlayLight(dev.object, dev.type, dev.dir, mask, resolvedLight);
+                if (syncedFloors.add(dev.square)) {
+                    int stubMask = squareHasNonCableDevice(dev.square)
+                            ? computeDeviceCableStubMask(dev.square)
+                            : 0;
+                    String stubLight = (stubMask > 0) ? resolvedLight : DeviceSpriteRegistry.LIGHT_OFF;
+                    DeviceSpriteRegistry.syncDeviceFloorCableStub(dev.square, stubMask, stubLight);
+                }
+            }
+        }
+        IsoCell cell = sq.getCell();
+        if (cell != null) {
+            if (!hasWorkbenchOnSquare(sq)) {
+                removeWorkbenchLightAtSquare(sq);
+            }
+            if (!squareHasNonCableDevice(sq)) {
+                DeviceSpriteRegistry.syncDeviceFloorCableStub(sq, 0, DeviceSpriteRegistry.LIGHT_OFF);
+            }
+            int x = sq.getX();
+            int y = sq.getY();
+            int z = sq.getZ();
+            for (int[] d : DIRS_NESW) {
+                IsoGridSquare nb = cell.getGridSquare(x + d[0], y + d[1], z);
+                if (nb != null) {
+                    if (!hasWorkbenchOnSquare(nb)) {
+                        removeWorkbenchLightAtSquare(nb);
+                    }
+                    if (!squareHasNonCableDevice(nb)) {
+                        DeviceSpriteRegistry.syncDeviceFloorCableStub(nb, 0, DeviceSpriteRegistry.LIGHT_OFF);
+                    }
+                }
+            }
+        }
     }
 
     private static void restoreWorkbenchVisuals(TopologyInfo info, String steadyMode) {

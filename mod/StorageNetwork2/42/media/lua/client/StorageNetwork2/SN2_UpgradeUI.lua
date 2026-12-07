@@ -1,5 +1,6 @@
 require "ISUI/ISCollapsableWindow"
 require "ISUI/ISPanel"
+require "StorageNetwork2/SN2_NetClient"
 
 SN2UpgradeWindow = ISCollapsableWindow:derive("SN2UpgradeWindow")
 SN2UpgradeWindow.instance = nil
@@ -42,8 +43,10 @@ function SN2TopoListPanel:prerender()
     local rowH = fontH + 6
     local y = 6
 
+    self:setStencilRect(2, 2, math.max(10, self.width - 4), math.max(10, self.height - 4))
     if #lines == 0 then
         self:drawText(uText("UI_SN2_NetEmptyDevices"), 10, y, 0.68, 0.72, 0.78, 1.0, UIFont.Small)
+        self:clearStencilRect()
         return
     end
 
@@ -55,6 +58,7 @@ function SN2TopoListPanel:prerender()
         self:drawText(rec.text, 10, y, rec.r, rec.g, rec.b, 1.0, UIFont.Small)
         y = y + rowH
     end
+    self:clearStencilRect()
 end
 
 function SN2TopoListPanel:onMouseWheel(del)
@@ -78,7 +82,9 @@ function SN2UpgradeWindow:new(x, y, width, height, playerNum, terminalObj)
     o.title = uText("UI_SN2_NetStatusTitle")
     o.playerNum = playerNum or 0
     o.terminalObj = terminalObj
-    o.resizable = false
+    o.resizable = true
+    o.minimumWidth = 420
+    o.minimumHeight = 220
     o.summaryHealth = ""
     o.healthColor = { r = 0.45, g = 0.95, b = 0.55 }
     o.topoLines = {}
@@ -101,10 +107,32 @@ function SN2UpgradeWindow:createChildren()
     self.topoList = SN2TopoListPanel:new(pad, y, self.width - pad * 2, listH, self)
     self.topoList:initialise()
     self:addChild(self.topoList)
-    y = y + listH + 14
-
-    self:setHeight(y)
+    local rh = self.resizable and self:resizeWidgetHeight() or 0
+    self:setHeight(y + listH + pad + rh)
+    self:layoutChildren()
     self:refreshStatus(self.terminalObj)
+end
+
+function SN2UpgradeWindow:layoutChildren()
+    local pad = 16
+    local fontH = getTextManager():getFontHeight(UIFont.Small)
+    local y = self:titleBarHeight() + 12
+    self.summaryY = y
+    y = y + fontH + 10
+    self.topoHeaderY = y
+    y = y + fontH + 6
+    local rh = self.resizable and self:resizeWidgetHeight() or 0
+    if self.topoList then
+        self.topoList:setX(pad)
+        self.topoList:setY(y)
+        self.topoList:setWidth(math.max(120, self.width - pad * 2))
+        self.topoList:setHeight(math.max(80, self.height - y - pad - rh))
+    end
+end
+
+function SN2UpgradeWindow:onResize()
+    ISCollapsableWindow.onResize(self)
+    self:layoutChildren()
 end
 
 function SN2UpgradeWindow:refreshStatus(terminalObj)
@@ -112,7 +140,23 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
         self.terminalObj = terminalObj
     end
     if not StorageNetwork2 or not self.terminalObj then return end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local reqToken = (self._statusReqToken or 0) + 1
+        self._statusReqToken = reqToken
+        local targetArgs = SN2Net.buildTargetArgs(self.terminalObj, nil)
+        SN2Net.request("status", targetArgs, function(st)
+            if SN2UpgradeWindow.instance ~= self or not self:getIsVisible() or self._statusReqToken ~= reqToken then
+                return
+            end
+            self:applyStatusData(st)
+        end)
+        return
+    end
     local st = StorageNetwork2.getNetworkStatus(self.terminalObj)
+    self:applyStatusData(st)
+end
+
+function SN2UpgradeWindow:applyStatusData(st)
     if not st or not st.valid then return end
 
     local netId = tostring(st.networkId or "")
@@ -171,12 +215,10 @@ function SN2UpgradeWindow:refreshStatus(terminalObj)
     local pad = 16
     local screenW = getCore():getScreenWidth()
     local targetW = math.min(math.max(460, maxLineW + pad * 2 + 12), screenW - 40)
-    if targetW ~= self.width then
+    if targetW > self.width then
         self:setWidth(targetW)
-        if self.topoList then
-            self.topoList:setWidth(targetW - pad * 2)
-        end
     end
+    self:layoutChildren()
 end
 
 function SN2UpgradeWindow:render()

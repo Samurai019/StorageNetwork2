@@ -17,8 +17,10 @@
   - [2.4 接入 B42 建筑菜单 vs 合成菜单](#24-接入-b42-建筑菜单-vs-合成菜单)
   - [2.5 中英文多语言翻译分工（4 个 JSON）](#25-中英文多语言翻译分工4-个-json)
   - [2.6 编译、干净部署与游戏内验收流程](#26-编译干净部署与游戏内验收流程)
-- [三、实战踩坑避雷录（不该做什么 — 15 个深坑归档）](#三实战踩坑避雷录不该做什么--15-个深坑归档)
-- [四、新增设备 / 发版前 8 条快速自检清单](#四新增设备--发版前-8-条快速自检清单)
+  - [2.7 独立 ISUI 窗口设计规范（缩放、裁剪与文案）](#27-独立-isui-窗口设计规范缩放裁剪与文案)
+  - [2.8 多人联机与服务器同步规范（StorageNetwork2 架构）](#28-多人联机与服务器同步规范storagenetwork2-架构)
+- [三、实战踩坑避雷录（不该做什么 — 21 个深坑归档）](#三实战踩坑避雷录不该做什么--21-个深坑归档)
+- [四、新增设备 / 发版前 9 条快速自检清单](#四新增设备--发版前-9-条快速自检清单)
 
 ---
 
@@ -271,7 +273,49 @@ storAgenEtwork2/
 
 ---
 
-## 三、实战踩坑避雷录（不该做什么 — 15 个深坑归档）
+### 2.7 独立 ISUI 窗口设计规范（缩放、裁剪与文案）
+
+所有从 `ISCollapsableWindow` 派生的独立面板（终端主窗口、网络状态窗、成员权限窗、性能监测窗、邀请弹窗等），统一按以下规范编写：
+
+1. **全窗口标配右下角拖拽缩放**：
+   - 在 `new(...)` 中必须显式开启：
+     ```lua
+     o.resizable = true
+     o.minimumWidth = 420   -- 按窗口最小可用宽度设置
+     o.minimumHeight = 220  -- 按窗口最小可用高度设置
+     ```
+   - 所有子控件的位置和宽高**禁止写死在 `createChildren()` 后就不再更新**，必须拆出 `layoutChildren()` 并在 `onResize()` 中重算布局。
+   - 计算底部按钮、状态栏与列表高度时，必须扣掉 `local rh = self.resizable and self:resizeWidgetHeight() or 0`，防止右下角拖拽手柄挡住“关闭 / 刷新”按钮。
+2. **字号自适应 + `setStencilRect` 强制裁剪**：
+   - 使用 `getTextManager():getFontHeight(UIFont.Small)` 与 `MeasureStringX` 算按钮宽度与行高，不要按英文 16px 固定尺寸硬编码高度（中文/高分辨率界面字号通常更大）。
+   - 所有在 `render()` / `prerender()` 中用 `drawText` 手绘的标题与列表，必须成对包裹 `self:setStencilRect(...)` 和 `self:clearStencilRect()`（且在每个 `return` 分支前都要调用 `clearStencilRect()`），防止长文本在窄窗口下飞出边框。
+3. **按钮回调参数隔离**：
+   - `ISButton:new(x, y, w, h, text, target, onclick)` 触发时，引擎会自动把 **`ISButton` 实例作为第一个额外参数** 传给 `onclick(target, button)`。
+   - **禁止**把带可选参数的方法（例如 `refreshMembers(newTerminalObj)`）直接传给 `ISButton` 的 `onclick`；必须包一层无参点击处理器（如 `onClickRefresh`），避免按钮实例把业务状态字段覆盖掉。
+4. **多人身份显示与紧凑文案**：
+   - 需要面向玩家展示网络成员或管理员身份时，统一显示 **`玩家名 (当前角色名)`**（Java 端分别读取 `IsoPlayer.getUsername()` 与 `getDescriptor().getForename()/getSurname()`；两者完全相同时不重复括号）。
+   - 窗口内的说明文字保持克制精简，不把长篇规则放进窗口副标题或括号说明里导致横向撑爆；需要动态拼 `%1` 的词条一律避免出现任何多余 `%` 符号。
+
+---
+
+### 2.8 多人联机与服务器同步规范（StorageNetwork2 架构）
+
+以后往智能存储网络里加入新设备或新交互功能时，直接复用现有联机骨架：
+
+1. **三端模式区分（[SN2NetMode.java](file:///f:/WorkSpace/storAgenEtwork2/src/main/java/com/storagenetwork2/SN2NetMode.java)）**：
+   - `isSinglePlayer()`：保留零开销本地直调与本地 `StorageNetwork2.dat` 读写。
+   - `isServer()`（含 Co-op 主机与 Dedicated 独立服务器）：唯一掌握 `VAULTS` 仓库与成员账本，并负责保存 `StorageNetwork2.dat`。
+   - `isClient()`（纯联机客户端）：不读写本地 `.dat`、不改本地空仓库；所有查询/变更走 [SN2_NetClient.lua](file:///f:/WorkSpace/storAgenEtwork2/mod/StorageNetwork2/42/media/lua/client/StorageNetwork2/SN2_NetClient.lua) 发请求给 [SN2_Server.lua](file:///f:/WorkSpace/storAgenEtwork2/mod/StorageNetwork2/42/media/lua/server/StorageNetwork2/SN2_Server.lua)。
+2. **权限校验与可序列化的 RPC 数据**：
+   - 所有新增服务端操作（存取、合成、设备管理等）在 Java 入口处统一先过 `serverValidateTargetAccess`（安全屋权限 + `NetworkMembership` 成员权限）。
+   - 通过 `sendServerCommand` 返回给客户端的 `KahluaTable` 只允许放**字符串、数字、布尔值与嵌套纯表**，禁止直接塞 `InventoryItem` / `ItemContainer` / `Texture` 等 Java 实例。
+3. **跨端视效与容器同步**：
+   - 服务端改完底座贴图或 `modData` 后分别调用 `transmitUpdatedSpriteToClients` 与 `transmitModData`；LED 灯与地面线缆延伸由服务端广播 `netVisuals` / `pulseLights` / `workbenchAnim` 给客户端渲染；纯无头服务器（`isHeadlessServer()`）跳过一切客户端贴图高亮与 `IsoLightSource` 操作。
+   - 服务端改动玩家身上或箱子物品时必须成对同步 `GameServer.sendRemoveItemFromContainer` / `sendAddItemsToContainer` / `sendItemStats`。
+
+---
+
+## 三、实战踩坑避雷录（不该做什么 — 21 个深坑归档）
 
 > 下面标注 **【标准管线已自动消除】** 的 5 个坑，是过去 Java 运行时注图时踩出的；只要按第二章的 `.pack` + `.tiles` + `tileDepthTextureAssignments.txt` 标准流程开发，它们就已经彻底不会再出现。其余 10 个坑仍需在日常写配方、Lua 和部署时保持警惕。
 
@@ -352,9 +396,23 @@ storAgenEtwork2/
     - **原因**：在 PZ 2:1 等距视角中，位于 `(x, y)` 的高体素立式设备，底部落在 `(x, y)`、顶部落在 `(x-1, y-1)`，而**中部斜台面恰好投影在 `(x-1, y)` 和 `(x, y-1)` 上方**。若只检查 `(x, y)` 和 `(x+1, y+1)`，鼠标点在键盘台面上就会漏检或被后面的箱子/工作台抢先命中。
     - **避坑**：对主终端的左键单击与右键拾取，使用 `isoToScreenX/Y` + `getCore():getZoom()` 按屏幕像素空间遍历前景顺序 `(1,1)` → `(1,0)` → `(0,1)` → `(0,0)` 并对照真实贴图包围盒命中判定。
 
+### ISUI 窗口、回调与翻译格式化坑
+
+19. **坑 19：`ISButton` 点击回调把按钮本身传入带参方法，导致状态被覆盖（如点“刷新”报 `NOT_FOUND`）**
+    - **原因**：PZ 原版 `ISButton` 会按 `onclick(target, self)` 调用回调。若直接把 `SN2MembersWindow.refreshMembers(newTerminalObj, ...)` 绑给刷新按钮，点击时 `newTerminalObj` 会收到按钮控件对象，把原本保存的 `self.terminalObj` 替换掉。
+    - **避坑**：所有按钮回调一律使用专门的无参包装方法（如 `onClickRefresh()`），再由它调用内部刷新逻辑。
+
+20. **坑 20：带 `%1` 占位符的翻译词条中其他位置出现裸 `%`，渲染出 `+30%$s` 乱码**
+    - **原因**：当翻译字符串包含 `%1` 时，B42 `Translator` 会把整句送入 Java `String.format` 风格解析；此时句子里只要在别处出现单独的 `%`（哪怕写在结尾括号里，如 `加成：%1（+30% / -30%）`），也会触发格式解析异常，残留 `$s` 后缀。
+    - **避坑**：含 `%1` / `%2` 等参数的翻译句中**严禁在任何位置写裸 `%`**；需要百分号时由 Lua 拼接好传入（如 `"+30%"`）。
+
+21. **坑 21：独立窗口设为不可缩放（`resizable = false`）且写死像素高度，导致中文字体压按钮或文本飞出框外**
+    - **原因**：中文像素字体比英文占位更高、更宽，若面板按英文经验写死高度且关闭 `resizable`，或者子面板没开 `setStencilRect`，文字就会溢出边框并与底部“刷新 / 关闭”按钮重叠。
+    - **避坑**：所有独立窗口按 [2.7 节](#27-独立-isui-窗口设计规范缩放裁剪与文案) 强制启用 `resizable = true` + `layoutChildren()` + `onResize()` + `setStencilRect`，并按 `getFontHeight` 动态排布控件。
+
 ---
 
-## 四、新增设备 / 发版前 8 条快速自检清单
+## 四、新增设备 / 发版前 9 条快速自检清单
 
 1. **贴图纯净度**：`assets/sprites/` 里所有 `128×256` PNG 已通过 `build_tilepack.py` 的“非黑半透明像素 = 0”检查；可叠放对象无外部阴影并在 `common/media/tileDepthTextureAssignments.txt` 配好深度图映射。
 2. **命名与槽位一致性**：底图放在 `sn2_devices_01_<id>`、LED 遮罩放在 `sn2_led_01_<id>` 同编号槽位；所有 `entity` 之间不复用同一张贴图名。
@@ -364,3 +422,4 @@ storAgenEtwork2/
 6. **建筑菜单检查**：`SN2_Entities.txt` 配好 `xuiSkin`、`UiConfig`、`SpriteConfig`（地板物记得 `isProp = true`）和匹配的 `timedAction`。
 7. **翻译零遗漏**：`ItemName.json`、`Recipes.json`、`Tooltip.json`、`UI.json` 的 CN/EN 版本全部补齐且 JSON 解析无语法错误。
 8. **干净部署无残留**：清理过游戏目录中被删除的旧文件，运行 `gradle clean build installToGame` 退出码 `0`，再按 2.6 节进游戏实测 5 件套。
+9. **独立 UI 窗口验收**：所有 `ISCollapsableWindow` 独立窗口已按 2.7 节启用 `resizable = true`、动态 `layoutChildren()`/`onResize()`、面板 `setStencilRect` 裁剪、无参按钮回调，且带 `%1` 参数的 UI 词条中无裸 `%`。

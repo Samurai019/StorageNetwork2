@@ -5,12 +5,16 @@ import se.krka.kahlua.vm.KahluaTable;
 import zombie.Lua.LuaManager;
 import zombie.ZomboidFileSystem;
 import zombie.characters.IsoGameCharacter;
+import zombie.characters.IsoPlayer;
 import zombie.entity.components.crafting.recipe.HandcraftLogic;
+import zombie.network.GameServer;
 import zombie.inventory.InventoryItem;
 import zombie.inventory.InventoryItemFactory;
 import zombie.inventory.ItemContainer;
 import zombie.inventory.types.DrainableComboItem;
 import zombie.inventory.types.Food;
+import zombie.inventory.types.HandWeapon;
+import zombie.inventory.types.InventoryContainer;
 import zombie.iso.IsoCell;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
@@ -22,8 +26,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Lua-facing bridge exposed as global table {@code StorageNetwork2}.
@@ -33,6 +40,25 @@ public class StorageNetworkAPI {
 
     private static final String SAVE_FILENAME = "StorageNetwork2.dat";
     private static final NetworkVaultManager VAULTS = new NetworkVaultManager();
+    private static final long INVITE_TTL_MS = 5 * 60 * 1000L;
+
+    private static final class PendingInvite {
+        final String networkId;
+        final String inviterUsername;
+        final String inviterName;
+        final String targetUsername;
+        final long createdAtMs;
+
+        PendingInvite(String networkId, String inviterUsername, String inviterName, String targetUsername, long createdAtMs) {
+            this.networkId = networkId;
+            this.inviterUsername = inviterUsername;
+            this.inviterName = inviterName;
+            this.targetUsername = targetUsername;
+            this.createdAtMs = createdAtMs;
+        }
+    }
+
+    private static final Map<String, PendingInvite> PENDING_INVITES = new ConcurrentHashMap<>();
 
     private static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
@@ -55,8 +81,20 @@ public class StorageNetworkAPI {
         return Paths.get(p);
     }
 
+    public static boolean isMultiplayerClient() {
+        return SN2NetMode.isClient();
+    }
+
+    public static boolean isMultiplayerServer() {
+        return SN2NetMode.isServer();
+    }
+
     public static boolean ensureSpritesRegistered() {
         return DeviceSpriteRegistry.ensureRegistered();
+    }
+
+    public static void syncClientVisualsAtSquare(IsoGridSquare sq, String lightMode, boolean wbPowered) {
+        NetworkTopology.syncClientVisualsAtSquare(sq, lightMode, wbPowered);
     }
 
     public static String getDeviceBaseSprite(String type, String dir, int cableMask) {
@@ -75,7 +113,11 @@ public class StorageNetworkAPI {
         DeviceSpriteRegistry.ensureRegistered();
         NetworkTopology.clearAllWorkbenchLights();
         CraftEngine.invalidateCache();
+        PENDING_INVITES.clear();
         VAULTS.clear();
+        if (SN2NetMode.isClient()) {
+            return true;
+        }
         Path path = resolveSavePath();
         if (path == null) {
             System.out.println("[StorageNetwork2] onGameStart: no active save path resolved yet.");
@@ -94,6 +136,9 @@ public class StorageNetworkAPI {
     }
 
     public static boolean save() {
+        if (SN2NetMode.isClient()) {
+            return true;
+        }
         Path path = resolveSavePath();
         if (path == null) {
             return false;
@@ -114,6 +159,9 @@ public class StorageNetworkAPI {
     }
 
     public static boolean saveIfDirty() {
+        if (SN2NetMode.isClient()) {
+            return true;
+        }
         if (!VAULTS.isDirty()) {
             return true;
         }
@@ -388,8 +436,14 @@ public class StorageNetworkAPI {
             info.powered = hasExternalPower || snap.backupBatteryCharge > 0.0001;
             info.usingBackupBattery = (!hasExternalPower) && (snap.backupBatteryCharge > 0.0001);
             info.hasWirelessStation = snap.hasWirelessStation;
-            info.normalMaxWeight = snap.crateCount * SN2SandboxConfig.getCrateCapacity();
-            info.fridgeMaxWeight = snap.fridgeCount * SN2SandboxConfig.getFridgeCapacity();
+            double baseNormal = snap.crateCount * SN2SandboxConfig.getCrateCapacity();
+            double baseFridge = snap.fridgeCount * SN2SandboxConfig.getFridgeCapacity();
+            double mult = VAULTS.getCapacityMultiplier(netId);
+            info.baseNormalMaxWeight = baseNormal;
+            info.baseFridgeMaxWeight = baseFridge;
+            info.capacityMultiplier = mult;
+            info.normalMaxWeight = Math.round(baseNormal * mult * 100.0) / 100.0;
+            info.fridgeMaxWeight = Math.round(baseFridge * mult * 100.0) / 100.0;
             info.hasIncinerator = snap.hasIncinerator;
             info.hasWorkbench = snap.hasWorkbench;
             info.workbenchCount = snap.workbenchCount;
@@ -677,9 +731,32 @@ public class StorageNetworkAPI {
         return res;
     }
 
+    private static ResolvedTarget ensureSpMemberSynced(ResolvedTarget rt, Object target) {
+        if (SN2NetMode.isSinglePlayer() && rt != null && rt.valid && !rt.networkId.isEmpty()) {
+            IsoPlayer sp = IsoPlayer.getInstance();
+            if (sp != null && VAULTS.ensureOwnerOrSyncMember(rt.networkId, sp)) {
+                NetworkTopology.invalidateScanCache();
+                return resolveTarget(target);
+            }
+        }
+        return rt;
+    }
+
+    private static void refreshLoadedNetworkVisuals(String networkId) {
+        NetworkTopology.invalidateScanCache();
+        if (networkId == null || networkId.isEmpty()) return;
+        NetworkVaultManager.NetworkSnapshot snap = VAULTS.getSnapshot(networkId);
+        if (snap != null && IsoWorld.instance != null && IsoWorld.instance.getCell() != null) {
+            IsoGridSquare sq = IsoWorld.instance.getCell().getGridSquare(snap.tx, snap.ty, snap.tz);
+            if (sq != null) {
+                NetworkTopology.refreshComponentVisuals(sq, VAULTS);
+            }
+        }
+    }
+
     public static KahluaTable inspectTerminalState(Object target) {
         KahluaTable res = LuaManager.platform.newTable();
-        ResolvedTarget rt = resolveTarget(target);
+        ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
         if (!rt.valid) {
             res.rawset("valid", false);
             res.rawset("wirelessError", rt.wirelessError);
@@ -717,8 +794,12 @@ public class StorageNetworkAPI {
         res.rawset("backupBatteryType", info.backupBatteryType);
         res.rawset("normalCurrentWeight", round2(normalCur));
         res.rawset("normalMaxWeight", round2(info.normalMaxWeight));
+        res.rawset("baseNormalMaxWeight", round2(info.baseNormalMaxWeight));
         res.rawset("fridgeCurrentWeight", round2(fridgeCur));
         res.rawset("fridgeMaxWeight", round2(info.fridgeMaxWeight));
+        res.rawset("baseFridgeMaxWeight", round2(info.baseFridgeMaxWeight));
+        res.rawset("capacityMultiplier", round2(info.capacityMultiplier));
+        res.rawset("memberCount", (double) VAULTS.getMemberCount(netId));
         res.rawset("hasIncinerator", info.hasIncinerator);
         res.rawset("hasWorkbench", info.hasWorkbench);
         res.rawset("isEmpty", isEmpty);
@@ -728,7 +809,7 @@ public class StorageNetworkAPI {
 
     public static KahluaTable canDepositItem(Object target, String zoneName, InventoryItem item) {
         KahluaTable res = LuaManager.platform.newTable();
-        ResolvedTarget rt = resolveTarget(target);
+        ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
         if (!rt.valid || item == null) {
             res.rawset("ok", false);
             res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
@@ -760,6 +841,35 @@ public class StorageNetworkAPI {
     }
 
     /**
+     * Returns true when an item cannot be deposited because it is worn clothing, hotbar-attached,
+     * or actively held as a normal weapon/bag. Heavy items forced into both hands (e.g. 17kg water
+     * dispenser bottles, generators, corpses) remain depositable and are removed from hands on deposit.
+     */
+    public static boolean isBlockedByEquipment(IsoGameCharacter player, InventoryItem item) {
+        if (player == null || item == null) {
+            return false;
+        }
+        if (player.isAttachedItem(item)) {
+            return true;
+        }
+        if (!player.isEquipped(item)) {
+            return false;
+        }
+        if (player.isEquippedClothing(item)) {
+            return true;
+        }
+        if (player.isHandItem(item)) {
+            if (item.isForceDropHeavyItem() || item.isRequiresEquippedBothHands()) {
+                return false;
+            }
+            if (!(item instanceof HandWeapon) && !(item instanceof InventoryContainer) && item.getUnequippedWeight() >= 10.0f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Deposits a single item into the specified zone ("NORMAL" or "FRIDGE") of the terminal's network.
      */
     public static KahluaTable depositItem(
@@ -772,13 +882,13 @@ public class StorageNetworkAPI {
         long t0 = SN2PerfMonitor.isEnabled() ? System.nanoTime() : 0L;
         try {
             KahluaTable res = LuaManager.platform.newTable();
-            ResolvedTarget rt = resolveTarget(target);
+            ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
             if (!rt.valid || container == null || item == null) {
                 res.rawset("ok", false);
                 res.rawset("reason", !rt.valid && !rt.wirelessError.isEmpty() ? rt.wirelessError : "NULL");
                 return res;
             }
-            if (player != null && (player.isEquipped(item) || player.isAttachedItem(item))) {
+            if (isBlockedByEquipment(player, item)) {
                 res.rawset("ok", false);
                 res.rawset("reason", "EQUIPPED");
                 return res;
@@ -814,8 +924,20 @@ public class StorageNetworkAPI {
                 res.rawset("currentWeight", round2(out.currentWeight));
                 res.rawset("maxWeight", round2(out.maxWeight));
                 if (out.ok) {
+                    if (player != null && player.isHandItem(item)) {
+                        player.removeFromHands(item);
+                    }
                     container.Remove(item);
                     container.setDrawDirty(true);
+                    IsoWorldInventoryObject wi = item.getWorldItem();
+                    if (wi != null) {
+                        IsoGridSquare wiSq = wi.getSquare();
+                        wi.removeFromWorld();
+                        wi.removeFromSquare();
+                        if (SN2NetMode.isServer() && wiSq != null) {
+                            wiSq.transmitRemoveItemFromSquare(wi);
+                        }
+                    }
                 }
                 return res;
             } catch (IOException e) {
@@ -1032,7 +1154,7 @@ public class StorageNetworkAPI {
         boolean perfOn = SN2PerfMonitor.isEnabled();
         try {
             KahluaTable res = LuaManager.platform.newTable();
-            ResolvedTarget rt = resolveTarget(target);
+            ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
             if (!rt.valid) {
                 res.rawset("withdrawn", 0.0);
                 res.rawset("remaining", 0.0);
@@ -1194,7 +1316,7 @@ public class StorageNetworkAPI {
         long startNs = System.nanoTime();
         int zoneId = StorageVault.parseZone(zoneName);
 
-        ResolvedTarget rt = resolveTarget(target);
+        ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
         NetworkTopology.TopologyInfo info = rt.info;
         String netId = rt.networkId;
         StorageVault existing = (!netId.isEmpty()) ? VAULTS.getIfPresent(netId) : null;
@@ -1247,8 +1369,12 @@ public class StorageNetworkAPI {
         root.rawset("maxWeight", round2(qr.maxWeight));
         root.rawset("normalCurrentWeight", round2(qr.normalCurrentWeight));
         root.rawset("normalMaxWeight", round2(qr.normalMaxWeight));
+        root.rawset("baseNormalMaxWeight", round2(info.baseNormalMaxWeight));
         root.rawset("fridgeCurrentWeight", round2(qr.fridgeCurrentWeight));
         root.rawset("fridgeMaxWeight", round2(qr.fridgeMaxWeight));
+        root.rawset("baseFridgeMaxWeight", round2(info.baseFridgeMaxWeight));
+        root.rawset("capacityMultiplier", round2(info.capacityMultiplier));
+        root.rawset("memberCount", (double) VAULTS.getMemberCount(netId));
         root.rawset("hasIncinerator", qr.hasIncinerator);
         root.rawset("elapsedMs", round2(elapsedMs));
 
@@ -1282,5 +1408,1100 @@ public class StorageNetworkAPI {
             SN2PerfMonitor.recordDuration("query", System.nanoTime() - startNs);
         }
         return root;
+    }
+
+    // =========================================================================
+    // Multiplayer Server-Authoritative RPC Helpers (Co-op Host / Dedicated Server)
+    // =========================================================================
+
+    public static IsoObject serverFindTerminalAt(int x, int y, int z) {
+        IsoCell cell = (IsoWorld.instance != null) ? IsoWorld.instance.getCell() : null;
+        IsoGridSquare sq = (cell != null) ? cell.getGridSquare(x, y, z) : null;
+        if (sq == null) return null;
+        List<IsoObject> objs = sq.getObjects();
+        if (objs == null) return null;
+        for (int i = 0; i < objs.size(); i++) {
+            IsoObject obj = objs.get(i);
+            if (DeviceSpriteRegistry.TYPE_TERMINAL.equals(NetworkTopology.getDeviceType(obj))) {
+                return obj;
+            }
+        }
+        return null;
+    }
+
+    private static String serverValidateTargetAccess(IsoPlayer player, Object target) {
+        if (player == null) return "NULL";
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
+            return !rt.wirelessError.isEmpty() ? rt.wirelessError : "NOT_FOUND";
+        }
+        if (rt.terminalObj != null && rt.terminalObj.getSquare() != null) {
+            IsoGridSquare termSq = rt.terminalObj.getSquare();
+            if (!SN2NetMode.canPlayerAccessSquare(player, termSq)) {
+                return "SAFEHOUSE_DENIED";
+            }
+            if (!(target instanceof String)) {
+                IsoGridSquare pSq = player.getSquare();
+                if (pSq == null || Math.abs(pSq.getZ() - termSq.getZ()) > 0) {
+                    return "TOO_FAR";
+                }
+                double maxDist = SN2SandboxConfig.getTerminalInteractRange() + 1.5;
+                double dx = termSq.getX() + 0.5 - pSq.getX();
+                double dy = termSq.getY() + 0.5 - pSq.getY();
+                if (dx * dx + dy * dy > maxDist * maxDist) {
+                    return "TOO_FAR";
+                }
+            }
+        }
+        if (!rt.networkId.isEmpty()) {
+            if (VAULTS.ensureOwnerOrSyncMember(rt.networkId, player)) {
+                refreshLoadedNetworkVisuals(rt.networkId);
+                saveIfDirty();
+            }
+            if (!VAULTS.canPlayerOperate(rt.networkId, player)) {
+                return "NOT_MEMBER";
+            }
+        }
+        return "OK";
+    }
+
+    private static InventoryItem serverResolveWorldOrPlayerItem(
+            IsoPlayer player,
+            int itemId,
+            int contX,
+            int contY,
+            int contZ,
+            int contObjIdx,
+            int contIdx
+    ) {
+        if (player == null || itemId < 0) return null;
+        if (contObjIdx < 0) {
+            ItemContainer inv = player.getInventory();
+            return (inv != null) ? inv.getItemWithIDRecursiv(itemId) : null;
+        }
+        IsoCell cell = (IsoWorld.instance != null) ? IsoWorld.instance.getCell() : null;
+        IsoGridSquare sq = (cell != null) ? cell.getGridSquare(contX, contY, contZ) : null;
+        if (sq == null || !SN2NetMode.canPlayerAccessSquare(player, sq)) {
+            return null;
+        }
+        IsoGridSquare pSq = player.getSquare();
+        if (pSq != null) {
+            double dx = sq.getX() + 0.5 - pSq.getX();
+            double dy = sq.getY() + 0.5 - pSq.getY();
+            if (Math.abs(pSq.getZ() - sq.getZ()) > 0 || (dx * dx + dy * dy) > 25.0) {
+                return null;
+            }
+        }
+        List<IsoObject> objs = sq.getObjects();
+        if (objs == null || contObjIdx < 0 || contObjIdx >= objs.size()) {
+            return null;
+        }
+        IsoObject obj = objs.get(contObjIdx);
+        if (obj == null) return null;
+        ItemContainer container = (contIdx >= 0) ? obj.getContainerByIndex(contIdx) : obj.getContainer();
+        if (container == null) {
+            container = obj.getContainer();
+        }
+        return (container != null) ? container.getItemWithIDRecursiv(itemId) : null;
+    }
+
+    private static void serverDrainTransferBatteries(IsoPlayer player, Object target, int wirelessItemId, double weightKg) {
+        if (weightKg <= 0.0) return;
+        if (wirelessItemId >= 0 && player != null && player.getInventory() != null) {
+            InventoryItem wItem = player.getInventory().getItemWithIDRecursiv(wirelessItemId);
+            if (wItem != null) {
+                drainWirelessBattery(wItem, weightKg);
+                if (SN2NetMode.isServer()) {
+                    GameServer.sendItemStats(wItem);
+                }
+            }
+        }
+        KahluaTable bRes = drainTerminalBackupBattery(target, weightKg);
+        if (SN2NetMode.isServer() && bRes != null) {
+            Object drained = bRes.rawget("drained");
+            if (drained instanceof Number n && n.doubleValue() > 0.0) {
+                IsoObject termObj = resolveTerminalObjectOnly(target);
+                if (termObj != null) {
+                    termObj.transmitModData();
+                }
+            }
+        }
+    }
+
+    public static KahluaTable serverDepositByItemId(
+            IsoPlayer player,
+            Object target,
+            String zoneName,
+            int itemId,
+            int contX,
+            int contY,
+            int contZ,
+            int contObjIdx,
+            int contIdx,
+            int wirelessItemId
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access)) {
+            res.rawset("ok", false);
+            res.rawset("reason", access);
+            return res;
+        }
+        if (wirelessItemId >= 0) {
+            if (!SN2SandboxConfig.isWirelessEnabled()) {
+                res.rawset("ok", false);
+                res.rawset("reason", "WIRELESS_DISABLED");
+                return res;
+            }
+            InventoryItem wItem = (player.getInventory() != null)
+                    ? player.getInventory().getItemWithIDRecursiv(wirelessItemId)
+                    : null;
+            if (wItem == null || getWirelessBatteryLevel(wItem) <= 0.0001) {
+                res.rawset("ok", false);
+                res.rawset("reason", "WIRELESS_BATTERY_EMPTY");
+                return res;
+            }
+        }
+
+        InventoryItem item = serverResolveWorldOrPlayerItem(player, itemId, contX, contY, contZ, contObjIdx, contIdx);
+        if (item == null || item.getContainer() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ITEM_MISSING");
+            return res;
+        }
+        ItemContainer srcCont = item.getContainer();
+        KahluaTable out = depositItem(target, player, srcCont, item, zoneName);
+        if (Boolean.TRUE.equals(out.rawget("ok"))) {
+            if (SN2NetMode.isServer()) {
+                GameServer.sendRemoveItemFromContainer(srcCont, item);
+            }
+            Object wObj = out.rawget("itemWeight");
+            double itemW = (wObj instanceof Number n) ? n.doubleValue() : 0.0;
+            serverDrainTransferBatteries(player, target, wirelessItemId, itemW);
+            saveIfDirty();
+            ResolvedTarget rt = resolveTarget(target);
+            out.rawset("networkId", rt.networkId);
+        }
+        return out;
+    }
+
+    public static KahluaTable serverWithdrawToPlayer(
+            IsoPlayer player,
+            Object target,
+            String zoneName,
+            String bucketKey,
+            int count,
+            int wirelessItemId
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access) || player == null || player.getInventory() == null) {
+            res.rawset("withdrawn", 0.0);
+            res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", !"OK".equals(access) ? access : "INVALID");
+            return res;
+        }
+        if (wirelessItemId >= 0) {
+            if (!SN2SandboxConfig.isWirelessEnabled()) {
+                res.rawset("withdrawn", 0.0);
+                res.rawset("remaining", 0.0);
+                res.rawset("blockedReason", "WIRELESS_DISABLED");
+                return res;
+            }
+            InventoryItem wItem = player.getInventory().getItemWithIDRecursiv(wirelessItemId);
+            if (wItem == null || getWirelessBatteryLevel(wItem) <= 0.0001) {
+                res.rawset("withdrawn", 0.0);
+                res.rawset("remaining", 0.0);
+                res.rawset("blockedReason", "WIRELESS_BATTERY_EMPTY");
+                return res;
+            }
+        }
+
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
+            res.rawset("withdrawn", 0.0);
+            res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", !rt.wirelessError.isEmpty() ? rt.wirelessError : "INVALID");
+            return res;
+        }
+        NetworkTopology.TopologyInfo info = rt.info;
+        if (info.conflict || !info.powered) {
+            res.rawset("withdrawn", 0.0);
+            res.rawset("remaining", 0.0);
+            res.rawset("blockedReason", info.conflict ? "CONFLICT" : "NO_POWER");
+            return res;
+        }
+
+        int zoneId = StorageVault.parseZone(zoneName);
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
+        StorageEntry entryMeta = vault.getEntrySnapshotInfo(zoneId, bucketKey);
+        double unitW = (entryMeta != null) ? entryMeta.unitWeight : 0.0;
+
+        ItemContainer inv = player.getInventory();
+        List<InventoryItem> items = vault.withdrawItems(zoneId, bucketKey, count, inv, coolingActive);
+        if (!items.isEmpty()) {
+            if (SN2NetMode.isServer()) {
+                GameServer.sendAddItemsToContainer(inv, new ArrayList<>(items));
+            }
+            serverDrainTransferBatteries(player, target, wirelessItemId, unitW * items.size());
+            saveIfDirty();
+        }
+        double maxW = (zoneId == StorageVault.ZONE_FRIDGE) ? info.fridgeMaxWeight : info.normalMaxWeight;
+        res.rawset("networkId", rt.networkId);
+        res.rawset("withdrawn", (double) items.size());
+        res.rawset("withdrawnWeight", round2(unitW * items.size()));
+        res.rawset("remaining", (double) vault.getEntryCount(zoneId, bucketKey));
+        res.rawset("currentWeight", round2(vault.getCurrentWeight(zoneId)));
+        res.rawset("maxWeight", round2(maxW));
+        res.rawset("overloaded", vault.isOverloaded(info.normalMaxWeight, info.fridgeMaxWeight));
+        return res;
+    }
+
+    public static KahluaTable serverDeleteItems(
+            IsoPlayer player,
+            Object target,
+            String zoneName,
+            String bucketKey,
+            int count
+    ) {
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access)) {
+            KahluaTable res = LuaManager.platform.newTable();
+            res.rawset("deleted", 0.0);
+            res.rawset("remaining", 0.0);
+            res.rawset("reason", access);
+            return res;
+        }
+        KahluaTable out = deleteItems(target, zoneName, bucketKey, count);
+        ResolvedTarget rt = resolveTarget(target);
+        out.rawset("networkId", rt.networkId);
+        return out;
+    }
+
+    public static KahluaTable serverInstallBattery(IsoPlayer player, int tx, int ty, int tz, int batteryItemId) {
+        KahluaTable res = LuaManager.platform.newTable();
+        IsoObject termObj = serverFindTerminalAt(tx, ty, tz);
+        if (player == null || termObj == null || termObj.getSquare() == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        if (!SN2NetMode.canPlayerAccessSquare(player, termObj.getSquare())) {
+            res.rawset("ok", false);
+            res.rawset("reason", "SAFEHOUSE_DENIED");
+            return res;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(termObj, VAULTS);
+        if (VAULTS.ensureOwnerOrSyncMember(netId, player)) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+        }
+        if (!VAULTS.canPlayerOperate(netId, player)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_MEMBER");
+            return res;
+        }
+        InventoryItem batItem = player.getInventory().getItemWithIDRecursiv(batteryItemId);
+        if (batItem == null || batItem.getContainer() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ITEM_MISSING");
+            return res;
+        }
+        ItemContainer srcCont = batItem.getContainer();
+        KahluaTable out = installTerminalBattery(termObj, batItem);
+        if (Boolean.TRUE.equals(out.rawget("ok")) && SN2NetMode.isServer()) {
+            GameServer.sendRemoveItemFromContainer(srcCont, batItem);
+            termObj.transmitModData();
+        }
+        return out;
+    }
+
+    public static KahluaTable serverRemoveBattery(IsoPlayer player, int tx, int ty, int tz) {
+        KahluaTable res = LuaManager.platform.newTable();
+        IsoObject termObj = serverFindTerminalAt(tx, ty, tz);
+        if (player == null || termObj == null || termObj.getSquare() == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        if (!SN2NetMode.canPlayerAccessSquare(player, termObj.getSquare())) {
+            res.rawset("ok", false);
+            res.rawset("reason", "SAFEHOUSE_DENIED");
+            return res;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(termObj, VAULTS);
+        if (VAULTS.ensureOwnerOrSyncMember(netId, player)) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+        }
+        if (!VAULTS.canPlayerOperate(netId, player)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_MEMBER");
+            return res;
+        }
+        ItemContainer inv = player.getInventory();
+        int before = inv.getItems().size();
+        KahluaTable out = removeTerminalBattery(termObj, inv);
+        if (Boolean.TRUE.equals(out.rawget("ok")) && SN2NetMode.isServer()) {
+            if (inv.getItems().size() > before) {
+                InventoryItem added = inv.getItems().get(inv.getItems().size() - 1);
+                if (added != null) {
+                    GameServer.sendAddItemToContainer(inv, added);
+                }
+            }
+            termObj.transmitModData();
+        }
+        return out;
+    }
+
+    public static KahluaTable serverBindWireless(IsoPlayer player, int tx, int ty, int tz, int wirelessItemId) {
+        KahluaTable res = LuaManager.platform.newTable();
+        IsoObject termObj = serverFindTerminalAt(tx, ty, tz);
+        if (player == null || termObj == null || termObj.getSquare() == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            return res;
+        }
+        if (!SN2NetMode.canPlayerAccessSquare(player, termObj.getSquare())) {
+            res.rawset("ok", false);
+            res.rawset("reason", "SAFEHOUSE_DENIED");
+            return res;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(termObj, VAULTS);
+        if (VAULTS.ensureOwnerOrSyncMember(netId, player)) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+        }
+        if (!VAULTS.canPlayerOperate(netId, player)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_MEMBER");
+            return res;
+        }
+        InventoryItem wItem = player.getInventory().getItemWithIDRecursiv(wirelessItemId);
+        if (wItem == null) {
+            res.rawset("ok", false);
+            return res;
+        }
+        KahluaTable out = bindWirelessTerminal(termObj, wItem);
+        if (Boolean.TRUE.equals(out.rawget("ok")) && SN2NetMode.isServer()) {
+            termObj.transmitModData();
+            GameServer.sendItemStats(wItem);
+        }
+        return out;
+    }
+
+    public static KahluaTable serverRefreshNetworkAt(int x, int y, int z) {
+        KahluaTable res = LuaManager.platform.newTable();
+        IsoCell cell = (IsoWorld.instance != null) ? IsoWorld.instance.getCell() : null;
+        IsoGridSquare sq = (cell != null) ? cell.getGridSquare(x, y, z) : null;
+        if (sq == null) {
+            res.rawset("ok", false);
+            return res;
+        }
+        NetworkTopology.refreshNeighborhood(sq, VAULTS);
+        NetworkTopology.TopologyInfo info = NetworkTopology.scanFromSquare(sq, VAULTS);
+        String lightMode = NetworkTopology.resolveSteadyLightMode(info, VAULTS);
+        boolean wbPowered = !info.terminals.isEmpty()
+                ? info.powered
+                : (!SN2SandboxConfig.isPowerRequired() || NetworkTopology.squareHasPower(sq));
+
+        res.rawset("ok", true);
+        res.rawset("x", (double) x);
+        res.rawset("y", (double) y);
+        res.rawset("z", (double) z);
+        res.rawset("lightMode", lightMode);
+        res.rawset("wbPowered", wbPowered);
+        res.rawset("networkId", info.hostNetworkId != null ? info.hostNetworkId : "");
+        return res;
+    }
+
+    // =========================================================================
+    // Network Membership & Organized/Disorganized Trait Multiplier APIs
+    // =========================================================================
+
+    public static IsoPlayer serverFindOnlinePlayerByUsername(String username) {
+        if (username == null || username.trim().isEmpty()) {
+            return null;
+        }
+        String target = username.trim();
+        try {
+            ArrayList<IsoPlayer> players = GameServer.getPlayers();
+            if (players != null) {
+                for (IsoPlayer p : players) {
+                    if (p != null && target.equals(NetworkVaultManager.resolvePlayerKey(p))) {
+                        return p;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public static boolean registerTerminalCreator(IsoObject terminalObj, IsoGameCharacter player) {
+        if (terminalObj == null || player == null || SN2NetMode.isClient()) {
+            return false;
+        }
+        String netId = NetworkTopology.ensureTerminalIdentity(terminalObj, VAULTS);
+        if (netId == null || netId.isEmpty()) {
+            return false;
+        }
+        boolean changed = VAULTS.ensureOwnerOrSyncMember(netId, player);
+        if (changed) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+        }
+        return changed;
+    }
+
+    public static KahluaTable syncPlayerTraits(IsoGameCharacter player) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (player == null || SN2NetMode.isClient()) {
+            res.rawset("changed", false);
+            res.rawset("count", 0.0);
+            return res;
+        }
+        List<String> changedIds = VAULTS.syncPlayerAcrossAllNetworks(player);
+        KahluaTable networks = LuaManager.platform.newTable();
+        int idx = 1;
+        for (String netId : changedIds) {
+            refreshLoadedNetworkVisuals(netId);
+            NetworkVaultManager.NetworkSnapshot snap = VAULTS.getSnapshot(netId);
+            KahluaTable row = LuaManager.platform.newTable();
+            row.rawset("networkId", netId);
+            if (snap != null) {
+                row.rawset("tx", (double) snap.tx);
+                row.rawset("ty", (double) snap.ty);
+                row.rawset("tz", (double) snap.tz);
+            }
+            networks.rawset(idx++, row);
+        }
+        if (!changedIds.isEmpty()) {
+            saveIfDirty();
+        }
+        res.rawset("changed", !changedIds.isEmpty());
+        res.rawset("count", (double) changedIds.size());
+        res.rawset("networks", networks);
+        return res;
+    }
+
+    public static boolean canPlayerOperateTarget(Object target, IsoGameCharacter player) {
+        if (SN2NetMode.isSinglePlayer()) {
+            return true;
+        }
+        if (player == null) {
+            return false;
+        }
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.networkId.isEmpty()) {
+            return true; // Let downstream query/inspect return standard error
+        }
+        if (VAULTS.ensureOwnerOrSyncMember(rt.networkId, player)) {
+            refreshLoadedNetworkVisuals(rt.networkId);
+            saveIfDirty();
+        }
+        return VAULTS.canPlayerOperate(rt.networkId, player);
+    }
+
+    private static void attachSnapshotCoords(String networkId, KahluaTable table) {
+        NetworkVaultManager.NetworkSnapshot snap = VAULTS.getSnapshot(networkId);
+        if (snap != null) {
+            table.rawset("tx", (double) snap.tx);
+            table.rawset("ty", (double) snap.ty);
+            table.rawset("tz", (double) snap.tz);
+        }
+    }
+
+    public static KahluaTable getMemberInfo(Object target, IsoGameCharacter viewer) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = ensureSpMemberSynced(resolveTarget(target), target);
+        if (!rt.valid || rt.networkId.isEmpty()) {
+            res.rawset("ok", false);
+            res.rawset("reason", !rt.wirelessError.isEmpty() ? rt.wirelessError : "NOT_FOUND");
+            return res;
+        }
+        String netId = rt.networkId;
+        if (viewer != null && VAULTS.ensureOwnerOrSyncMember(netId, viewer)) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+            rt = resolveTarget(target);
+        }
+
+        boolean isMember = VAULTS.canPlayerOperate(netId, viewer);
+        boolean isAdmin = VAULTS.isNetworkAdmin(netId, viewer);
+        if (!isMember) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_MEMBER");
+            return res;
+        }
+
+        NetworkVaultManager.NetworkMembership m = VAULTS.getMembership(netId);
+        String adminUser = (m != null) ? m.adminUsername : "";
+        String adminDisp = adminUser;
+        if (m != null && !adminUser.isEmpty()) {
+            NetworkVaultManager.MemberRecord adminRec = m.members.get(adminUser);
+            if (adminRec != null && !adminRec.displayName.isEmpty()) {
+                adminDisp = adminRec.displayName;
+            }
+        }
+        res.rawset("ok", true);
+        res.rawset("networkId", netId);
+        res.rawset("adminUsername", adminUser);
+        res.rawset("adminDisplayName", adminDisp);
+        res.rawset("isAdmin", isAdmin);
+        res.rawset("isMember", isMember);
+        res.rawset("isSinglePlayer", SN2NetMode.isSinglePlayer());
+        res.rawset("capacityMultiplier", round2(VAULTS.getCapacityMultiplier(netId)));
+        res.rawset("memberCount", (double) VAULTS.getMemberCount(netId));
+
+        KahluaTable membersTable = LuaManager.platform.newTable();
+        int idx = 1;
+        if (m != null) {
+            for (NetworkVaultManager.MemberRecord rec : m.members.values()) {
+                KahluaTable row = LuaManager.platform.newTable();
+                row.rawset("username", rec.username);
+                row.rawset("displayName", rec.displayName);
+                row.rawset("traitState", (double) rec.traitState);
+                row.rawset("isAdmin", rec.username.equals(m.adminUsername));
+                membersTable.rawset(idx++, row);
+            }
+        }
+        res.rawset("members", membersTable);
+
+        KahluaTable candidates = LuaManager.platform.newTable();
+        int cIdx = 1;
+        if (SN2NetMode.isServer()) {
+            try {
+                ArrayList<IsoPlayer> players = GameServer.getPlayers();
+                if (players != null) {
+                    for (IsoPlayer p : players) {
+                        if (p == null) continue;
+                        String u = NetworkVaultManager.resolvePlayerKey(p);
+                        if (m != null && m.members.containsKey(u)) continue;
+                        KahluaTable cRow = LuaManager.platform.newTable();
+                        cRow.rawset("username", u);
+                        cRow.rawset("displayName", NetworkVaultManager.resolvePlayerDisplayName(p));
+                        cRow.rawset("traitState", (double) NetworkVaultManager.readPlayerTraitState(p));
+                        candidates.rawset(cIdx++, cRow);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        res.rawset("onlineCandidates", candidates);
+        return res;
+    }
+
+    public static KahluaTable inviteMember(Object target, IsoGameCharacter actor, String targetUsername) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.networkId.isEmpty() || actor == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String netId = rt.networkId;
+        VAULTS.ensureOwnerOrSyncMember(netId, actor);
+        if (!VAULTS.isNetworkAdmin(netId, actor)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_ADMIN");
+            return res;
+        }
+        if (targetUsername == null || targetUsername.trim().isEmpty()) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String cleanTarget = targetUsername.trim();
+        NetworkVaultManager.NetworkMembership m = VAULTS.getMembership(netId);
+        if (m != null && m.members.containsKey(cleanTarget)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "ALREADY_MEMBER");
+            return res;
+        }
+        IsoPlayer targetPlayer = serverFindOnlinePlayerByUsername(cleanTarget);
+        if (targetPlayer == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "PLAYER_OFFLINE");
+            return res;
+        }
+        long now = System.currentTimeMillis();
+        PENDING_INVITES.entrySet().removeIf(e -> (now - e.getValue().createdAtMs) > INVITE_TTL_MS);
+
+        String invKey = netId + "|" + cleanTarget;
+        String inviterUser = NetworkVaultManager.resolvePlayerKey(actor);
+        String inviterDisp = NetworkVaultManager.resolvePlayerDisplayName(actor);
+        PENDING_INVITES.put(invKey, new PendingInvite(netId, inviterUser, inviterDisp, cleanTarget, now));
+
+        res.rawset("ok", true);
+        res.rawset("networkId", netId);
+        res.rawset("inviterName", inviterDisp);
+        res.rawset("targetUsername", cleanTarget);
+        res.rawset("targetDisplayName", NetworkVaultManager.resolvePlayerDisplayName(targetPlayer));
+        return res;
+    }
+
+    public static KahluaTable respondMemberInvite(IsoGameCharacter invitee, String networkId, boolean accept) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (invitee == null || networkId == null || networkId.isEmpty()) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String key = networkId + "|" + NetworkVaultManager.resolvePlayerKey(invitee);
+        PendingInvite inv = PENDING_INVITES.remove(key);
+        long now = System.currentTimeMillis();
+        if (inv == null || (now - inv.createdAtMs) > INVITE_TTL_MS) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVITE_EXPIRED");
+            return res;
+        }
+        res.rawset("ok", true);
+        res.rawset("accepted", accept);
+        res.rawset("networkId", networkId);
+        res.rawset("memberName", NetworkVaultManager.resolvePlayerDisplayName(invitee));
+        if (accept) {
+            VAULTS.addMember(networkId, invitee);
+            refreshLoadedNetworkVisuals(networkId);
+            saveIfDirty();
+            attachSnapshotCoords(networkId, res);
+        }
+        return res;
+    }
+
+    public static KahluaTable kickMember(Object target, IsoGameCharacter actor, String targetUsername) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.networkId.isEmpty() || actor == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String netId = rt.networkId;
+        if (!VAULTS.isNetworkAdmin(netId, actor)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_ADMIN");
+            return res;
+        }
+        String outcome = VAULTS.removeMember(netId, targetUsername != null ? targetUsername.trim() : "");
+        boolean ok = "OK".equals(outcome);
+        res.rawset("ok", ok);
+        res.rawset("reason", outcome);
+        res.rawset("networkId", netId);
+        res.rawset("targetUsername", targetUsername != null ? targetUsername.trim() : "");
+        if (ok) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+            attachSnapshotCoords(netId, res);
+        }
+        return res;
+    }
+
+    public static KahluaTable leaveNetwork(Object target, IsoGameCharacter actor) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.networkId.isEmpty() || actor == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String netId = rt.networkId;
+        String outcome = VAULTS.removeMember(netId, NetworkVaultManager.resolvePlayerKey(actor));
+        boolean ok = "OK".equals(outcome);
+        res.rawset("ok", ok);
+        res.rawset("reason", outcome);
+        res.rawset("networkId", netId);
+        if (ok) {
+            refreshLoadedNetworkVisuals(netId);
+            saveIfDirty();
+            attachSnapshotCoords(netId, res);
+        }
+        return res;
+    }
+
+    public static KahluaTable transferAdmin(Object target, IsoGameCharacter actor, String targetUsername) {
+        KahluaTable res = LuaManager.platform.newTable();
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid || rt.networkId.isEmpty() || actor == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", "INVALID");
+            return res;
+        }
+        String netId = rt.networkId;
+        if (!VAULTS.isNetworkAdmin(netId, actor)) {
+            res.rawset("ok", false);
+            res.rawset("reason", "NOT_ADMIN");
+            return res;
+        }
+        String cleanTarget = targetUsername != null ? targetUsername.trim() : "";
+        String outcome = VAULTS.transferAdmin(netId, cleanTarget);
+        boolean ok = "OK".equals(outcome);
+        res.rawset("ok", ok);
+        res.rawset("reason", outcome);
+        res.rawset("networkId", netId);
+        res.rawset("newAdmin", cleanTarget);
+        if (ok) {
+            saveIfDirty();
+        }
+        return res;
+    }
+
+    // =========================================================================
+    // Multiplayer Server-Authoritative Crafting & Workbench RPC Helpers
+    // =========================================================================
+
+    private static List<ItemContainer> serverCollectNearbyContainers(IsoPlayer player) {
+        List<ItemContainer> out = new ArrayList<>();
+        Set<ItemContainer> seen = new HashSet<>();
+        if (player == null) {
+            return out;
+        }
+        ItemContainer mainInv = player.getInventory();
+        if (mainInv != null) {
+            if (seen.add(mainInv)) {
+                out.add(mainInv);
+            }
+            List<InventoryItem> items = mainInv.getItems();
+            if (items != null) {
+                for (int i = 0; i < items.size(); i++) {
+                    InventoryItem it = items.get(i);
+                    if (it instanceof InventoryContainer bag && bag.getItemContainer() != null) {
+                        ItemContainer inner = bag.getItemContainer();
+                        if (seen.add(inner)) {
+                            out.add(inner);
+                        }
+                    }
+                }
+            }
+        }
+        IsoGridSquare pSq = player.getSquare();
+        IsoCell cell = (IsoWorld.instance != null) ? IsoWorld.instance.getCell() : null;
+        if (pSq != null && cell != null) {
+            int px = pSq.getX();
+            int py = pSq.getY();
+            int pz = pSq.getZ();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    IsoGridSquare sq = cell.getGridSquare(px + dx, py + dy, pz);
+                    if (sq == null || sq.getObjects() == null) continue;
+                    List<IsoObject> objs = sq.getObjects();
+                    for (int oi = 0; oi < objs.size(); oi++) {
+                        IsoObject obj = objs.get(oi);
+                        if (obj == null) continue;
+                        int cntCount = obj.getContainerCount();
+                        for (int ci = 0; ci < cntCount; ci++) {
+                            ItemContainer cont = obj.getContainerByIndex(ci);
+                            if (cont != null && seen.add(cont)) {
+                                out.add(cont);
+                            }
+                        }
+                        if (cntCount == 0 && obj.getContainer() != null && seen.add(obj.getContainer())) {
+                            out.add(obj.getContainer());
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    public static KahluaTable serverCollectNearbyContainersTable(IsoPlayer player) {
+        KahluaTable tbl = LuaManager.platform.newTable();
+        List<ItemContainer> list = serverCollectNearbyContainers(player);
+        int idx = 1;
+        for (ItemContainer c : list) {
+            tbl.rawset(idx++, c);
+        }
+        return tbl;
+    }
+
+    public static KahluaTable serverQueryCraftRecipes(
+            IsoPlayer player,
+            Object target,
+            String searchText,
+            String categoryFilter,
+            boolean onlyCraftable
+    ) {
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access)) {
+            KahluaTable err = LuaManager.platform.newTable();
+            err.rawset("ok", false);
+            err.rawset("reason", access);
+            err.rawset("recipes", LuaManager.platform.newTable());
+            err.rawset("categories", LuaManager.platform.newTable());
+            return err;
+        }
+        KahluaTable res = queryCraftRecipes(
+                target,
+                player,
+                serverCollectNearbyContainersTable(player),
+                searchText,
+                categoryFilter,
+                onlyCraftable
+        );
+        ResolvedTarget rt = resolveTarget(target);
+        res.rawset("ok", true);
+        res.rawset("networkId", rt.networkId);
+        return res;
+    }
+
+    public static KahluaTable serverGetCraftRecipeDetail(
+            IsoPlayer player,
+            Object target,
+            String recipeName,
+            KahluaTable preferredTypes
+    ) {
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access)) {
+            KahluaTable err = LuaManager.platform.newTable();
+            err.rawset("ok", false);
+            err.rawset("found", false);
+            err.rawset("reason", access);
+            return err;
+        }
+        KahluaTable res = getCraftRecipeDetail(
+                target,
+                player,
+                serverCollectNearbyContainersTable(player),
+                recipeName,
+                preferredTypes
+        );
+        ResolvedTarget rt = resolveTarget(target);
+        res.rawset("ok", true);
+        res.rawset("networkId", rt.networkId);
+        return res;
+    }
+
+    public static KahluaTable serverCraftPrepare(
+            IsoPlayer player,
+            Object target,
+            String recipeName,
+            KahluaTable preferredTypes,
+            int wirelessItemId,
+            boolean sendItemsToClient
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access) || player == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            res.rawset("reason", !"OK".equals(access) ? access : "INVALID");
+            return res;
+        }
+        if (wirelessItemId >= 0) {
+            if (!SN2SandboxConfig.isWirelessEnabled()) {
+                res.rawset("ok", false);
+                res.rawset("reason", "WIRELESS_DISABLED");
+                return res;
+            }
+            InventoryItem wItem = player.getInventory().getItemWithIDRecursiv(wirelessItemId);
+            if (wItem == null || getWirelessBatteryLevel(wItem) <= 0.0001) {
+                res.rawset("ok", false);
+                res.rawset("reason", "WIRELESS_BATTERY_EMPTY");
+                return res;
+            }
+        }
+
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
+            res.rawset("ok", false);
+            res.rawset("reason", !rt.wirelessError.isEmpty() ? rt.wirelessError : "INVALID");
+            return res;
+        }
+
+        KahluaTable realTbl = serverCollectNearbyContainersTable(player);
+        KahluaTable plan = planCraftStep(target, player, realTbl, recipeName, preferredTypes);
+        if (plan == null || !Boolean.TRUE.equals(plan.rawget("ok"))) {
+            if (plan != null) return plan;
+            res.rawset("ok", false);
+            res.rawset("reason", "MISSING_INPUTS");
+            return res;
+        }
+
+        StorageVault vault = VAULTS.getOrCreate(rt.networkId);
+        boolean coolingActive = rt.fridgeCount > 0;
+        ItemContainer inv = player.getInventory();
+        ArrayList<InventoryItem> allWithdrawn = new ArrayList<>();
+        KahluaTable borrowedItems = LuaManager.platform.newTable();
+        int borrowIdx = 1;
+        double totalWeight = 0.0;
+
+        Object withdrawsObj = plan.rawget("withdraws");
+        if (withdrawsObj instanceof KahluaTable withdrawsTbl) {
+            int i = 1;
+            while (true) {
+                Object rowObj = withdrawsTbl.rawget(i);
+                if (!(rowObj instanceof KahluaTable row)) break;
+                String zoneStr = String.valueOf(row.rawget("zone"));
+                String key = String.valueOf(row.rawget("key"));
+                Object cntObj = row.rawget("count");
+                int reqCount = (cntObj instanceof Number n) ? n.intValue() : 0;
+                boolean isKeep = Boolean.TRUE.equals(row.rawget("isKeep"));
+                if (reqCount > 0 && key != null && !key.isEmpty()) {
+                    int zoneId = StorageVault.parseZone(zoneStr);
+                    StorageEntry meta = vault.getEntrySnapshotInfo(zoneId, key);
+                    double unitW = (meta != null) ? meta.unitWeight : 0.0;
+                    List<InventoryItem> pulled = vault.withdrawItems(zoneId, key, reqCount, inv, coolingActive);
+                    if (!pulled.isEmpty()) {
+                        totalWeight += unitW * pulled.size();
+                        allWithdrawn.addAll(pulled);
+                        if (isKeep) {
+                            for (InventoryItem wItem : pulled) {
+                                KahluaTable bRow = LuaManager.platform.newTable();
+                                bRow.rawset("itemId", (double) wItem.getID());
+                                bRow.rawset("sourceZone", zoneStr);
+                                borrowedItems.rawset(borrowIdx++, bRow);
+                            }
+                        }
+                    }
+                }
+                i++;
+            }
+        }
+
+        if (sendItemsToClient && SN2NetMode.isServer() && !allWithdrawn.isEmpty()) {
+            GameServer.sendAddItemsToContainer(inv, allWithdrawn);
+        }
+        if (totalWeight > 0.0) {
+            serverDrainTransferBatteries(player, target, wirelessItemId, totalWeight);
+        }
+        if (!allWithdrawn.isEmpty() || totalWeight > 0.0) {
+            saveIfDirty();
+        }
+
+        res.rawset("ok", true);
+        res.rawset("networkId", rt.networkId);
+        res.rawset("totalToWithdraw", (double) allWithdrawn.size());
+        res.rawset("withdrawnWeight", round2(totalWeight));
+        res.rawset("borrowedItems", borrowedItems);
+        attachSnapshotCoords(rt.networkId, res);
+        return res;
+    }
+
+    public static KahluaTable serverCraftDepositOutputs(
+            IsoPlayer player,
+            Object target,
+            KahluaTable itemIds,
+            int wirelessItemId
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        String access = serverValidateTargetAccess(player, target);
+        if (!"OK".equals(access) || player == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            res.rawset("deposited", 0.0);
+            res.rawset("reason", !"OK".equals(access) ? access : "INVALID");
+            return res;
+        }
+        int deposited = 0;
+        double depWeight = 0.0;
+        ItemContainer inv = player.getInventory();
+        if (itemIds != null) {
+            int i = 1;
+            while (true) {
+                Object idObj = itemIds.rawget(i);
+                if (!(idObj instanceof Number n)) break;
+                int itemId = n.intValue();
+                InventoryItem item = inv.getItemWithIDRecursiv(itemId);
+                if (item != null) {
+                    ItemContainer srcCont = item.getContainer();
+                    KahluaTable dRes = depositCraftOutput(target, player, item);
+                    if (Boolean.TRUE.equals(dRes.rawget("ok"))) {
+                        deposited++;
+                        Object wObj = dRes.rawget("itemWeight");
+                        if (wObj instanceof Number wn) depWeight += wn.doubleValue();
+                        if (SN2NetMode.isServer() && srcCont != null) {
+                            GameServer.sendRemoveItemFromContainer(srcCont, item);
+                        }
+                    }
+                }
+                i++;
+            }
+        }
+        if (depWeight > 0.0) {
+            serverDrainTransferBatteries(player, target, wirelessItemId, depWeight);
+            saveIfDirty();
+        }
+        ResolvedTarget rt = resolveTarget(target);
+        res.rawset("ok", true);
+        res.rawset("deposited", (double) deposited);
+        res.rawset("depositedWeight", round2(depWeight));
+        res.rawset("networkId", rt.networkId);
+        attachSnapshotCoords(rt.networkId, res);
+        return res;
+    }
+
+    public static KahluaTable serverCraftReturnTools(
+            IsoPlayer player,
+            Object target,
+            KahluaTable entries,
+            boolean syncClientRemove
+    ) {
+        KahluaTable res = LuaManager.platform.newTable();
+        if (player == null || player.getInventory() == null) {
+            res.rawset("ok", false);
+            res.rawset("returned", 0.0);
+            return res;
+        }
+        ResolvedTarget rt = resolveTarget(target);
+        if (!rt.valid) {
+            res.rawset("ok", false);
+            res.rawset("returned", 0.0);
+            return res;
+        }
+        int returned = 0;
+        ItemContainer inv = player.getInventory();
+        if (entries != null) {
+            int i = 1;
+            while (true) {
+                Object rowObj = entries.rawget(i);
+                if (!(rowObj instanceof KahluaTable row)) break;
+                Object idObj = row.rawget("itemId");
+                String zone = String.valueOf(row.rawget("sourceZone"));
+                if (idObj instanceof Number n) {
+                    InventoryItem item = inv.getItemWithIDRecursiv(n.intValue());
+                    if (item != null) {
+                        ItemContainer srcCont = item.getContainer();
+                        KahluaTable rRes = returnCraftToolToZone(target, player, item, zone);
+                        if (Boolean.TRUE.equals(rRes.rawget("ok"))) {
+                            returned++;
+                            if (syncClientRemove && SN2NetMode.isServer() && srcCont != null) {
+                                GameServer.sendRemoveItemFromContainer(srcCont, item);
+                            }
+                        }
+                    }
+                }
+                i++;
+            }
+        }
+        if (returned > 0) {
+            saveIfDirty();
+        }
+        res.rawset("ok", true);
+        res.rawset("returned", (double) returned);
+        res.rawset("networkId", rt.networkId);
+        return res;
+    }
+
+    public static void serverSyncInventoryItemAdd(IsoPlayer player, InventoryItem item) {
+        if (SN2NetMode.isServer() && player != null && player.getInventory() != null && item != null) {
+            GameServer.sendAddItemToContainer(player.getInventory(), item);
+        }
+    }
+
+    public static KahluaTable serverDepositSingleCraftOutput(
+            IsoPlayer player,
+            Object target,
+            InventoryItem item,
+            int wirelessItemId
+    ) {
+        KahluaTable res = depositCraftOutput(target, player, item);
+        if (Boolean.TRUE.equals(res.rawget("ok"))) {
+            Object wObj = res.rawget("itemWeight");
+            double itemW = (wObj instanceof Number n) ? n.doubleValue() : 0.0;
+            if (itemW > 0.0) {
+                serverDrainTransferBatteries(player, target, wirelessItemId, itemW);
+            }
+            saveIfDirty();
+        }
+        return res;
     }
 }

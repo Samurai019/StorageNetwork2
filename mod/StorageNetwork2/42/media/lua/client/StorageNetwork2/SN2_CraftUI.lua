@@ -6,6 +6,7 @@ require "ISUI/ISButton"
 require "TimedActions/ISBaseTimedAction"
 require "TimedActions/ISTimedActionQueue"
 require "Entity/TimedActions/ISHandcraftAction"
+require "StorageNetwork2/SN2_NetClient"
 
 -- ============================================================
 -- SN2_CraftUI.lua: Direct Terminal Crafting UI & Action Chain
@@ -254,11 +255,41 @@ function SN2CraftUtils.calcWorkbenchMaxTime(player, craftRecipe, terminalObj, mo
     if player and player.isTimedActionInstant and player:isTimedActionInstant() then
         return 1
     end
-    local st = StorageNetwork2 and terminalObj and StorageNetwork2.inspectTerminalState(terminalObj)
-    local wbCount = st and st.workbenchCount or 1
+    local wbCount = 1
+    if StorageNetwork2 and terminalObj and type(terminalObj) ~= "string" then
+        local st = StorageNetwork2.inspectTerminalState(terminalObj)
+        if st and st.workbenchCount then
+            wbCount = st.workbenchCount
+        end
+    elseif SN2CraftWindow and SN2CraftWindow.instance and SN2CraftWindow.instance.terminalObj == terminalObj then
+        wbCount = math.max(1, SN2CraftWindow.instance.workbenchCount or 1)
+    elseif StorageNetwork2 and terminalObj then
+        local st = StorageNetwork2.inspectTerminalState(terminalObj)
+        if st and st.workbenchCount then
+            wbCount = st.workbenchCount
+        end
+    end
     local mult = SN2CraftUtils.calcWorkbenchEfficiency(wbCount, mode)
     local baseTicks = craftRecipe:getTime(player) * 5
     return math.max(1, math.floor((baseTicks / mult) + 0.5))
+end
+
+local function notifyWorkbenchAnim(terminalObj, active, frame)
+    if not terminalObj or not StorageNetwork2 then return end
+    local f = math.floor(frame or 0)
+    StorageNetwork2.setWorkbenchWorkingAnimation(terminalObj, active == true, f)
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local targetArgs = SN2Net.buildTargetArgs(terminalObj)
+        if targetArgs.tx ~= nil and targetArgs.ty ~= nil and targetArgs.tz ~= nil then
+            SN2Net.notify("workbenchAnim", {
+                tx = targetArgs.tx,
+                ty = targetArgs.ty,
+                tz = targetArgs.tz,
+                active = active == true,
+                frame = f,
+            })
+        end
+    end
 end
 
 -- ============================================================
@@ -476,7 +507,86 @@ end
 
 SN2WorkbenchJobManager = SN2WorkbenchJobManager or {}
 SN2WorkbenchJobManager.jobs = SN2WorkbenchJobManager.jobs or {}
+SN2WorkbenchJobManager.mpJobs = SN2WorkbenchJobManager.mpJobs or {}
 SN2WorkbenchJobManager.tickHooked = SN2WorkbenchJobManager.tickHooked or false
+
+local function resolveMpJobKeys(terminalObj)
+    local keys = {}
+    if type(terminalObj) == "string" and terminalObj ~= "" then
+        table.insert(keys, "net:" .. terminalObj)
+    elseif terminalObj then
+        if terminalObj.getModData then
+            local md = terminalObj:getModData()
+            if md and md.sn2NetworkId and md.sn2NetworkId ~= "" then
+                table.insert(keys, "net:" .. tostring(md.sn2NetworkId))
+            end
+        end
+        if terminalObj.getSquare then
+            local sq = terminalObj:getSquare()
+            if sq then
+                table.insert(keys, "pos:" .. tostring(sq:getX()) .. "," .. tostring(sq:getY()) .. "," .. tostring(sq:getZ()))
+            end
+        end
+    end
+    return keys
+end
+
+local function matchesCraftStatusWindow(inst, status)
+    if not inst or not inst:getIsVisible() or not status then return false end
+    if type(inst.terminalObj) == "string" and status.networkId and inst.terminalObj == status.networkId then
+        return true
+    end
+    if inst.terminalObj and inst.terminalObj.getModData then
+        local md = inst.terminalObj:getModData()
+        if md and md.sn2NetworkId and status.networkId and md.sn2NetworkId == status.networkId then
+            return true
+        end
+    end
+    if inst.terminalObj and inst.terminalObj.getSquare and status.tx ~= nil and status.ty ~= nil and status.tz ~= nil then
+        local sq = inst.terminalObj:getSquare()
+        if sq and sq:getX() == status.tx and sq:getY() == status.ty and sq:getZ() == status.tz then
+            return true
+        end
+    end
+    return false
+end
+
+function SN2WorkbenchJobManager.onServerJobStatus(status)
+    if not status then return end
+    local netKey = (status.networkId and status.networkId ~= "") and ("net:" .. tostring(status.networkId)) or nil
+    local posKey = (status.tx ~= nil and status.ty ~= nil and status.tz ~= nil)
+        and ("pos:" .. tostring(math.floor(status.tx)) .. "," .. tostring(math.floor(status.ty)) .. "," .. tostring(math.floor(status.tz)))
+        or nil
+
+    if status.active == true then
+        local entry = {
+            active = true,
+            networkId = tostring(status.networkId or ""),
+            tx = status.tx,
+            ty = status.ty,
+            tz = status.tz,
+            recipeName = tostring(status.recipeName or ""),
+            ownerUsername = tostring(status.ownerUsername or ""),
+            totalCount = math.max(1, math.floor(status.totalCount or 1)),
+            completedCount = math.max(0, math.floor(status.completedCount or 0)),
+            stepStartedMs = getTimestampMs(),
+            stepDurationMs = math.max(150, math.floor(status.stepDurationMs or 500)),
+        }
+        if netKey then SN2WorkbenchJobManager.mpJobs[netKey] = entry end
+        if posKey then SN2WorkbenchJobManager.mpJobs[posKey] = entry end
+    else
+        if netKey then SN2WorkbenchJobManager.mpJobs[netKey] = nil end
+        if posKey then SN2WorkbenchJobManager.mpJobs[posKey] = nil end
+    end
+
+    local inst = SN2CraftWindow and SN2CraftWindow.instance
+    if matchesCraftStatusWindow(inst, status) then
+        if status.bannerKey and status.bannerKey ~= "" then
+            inst.statusBannerText = sn2Text(status.bannerKey, status.bannerA1, status.bannerA2)
+        end
+        inst:updateControlStates()
+    end
+end
 
 local onSN2WorkbenchJobTick
 
@@ -710,6 +820,14 @@ function SN2WorkbenchJobManager.getJob(terminalObj)
     if job and job.active then
         return job
     end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        for _, k in ipairs(resolveMpJobKeys(terminalObj)) do
+            local mpJob = SN2WorkbenchJobManager.mpJobs[k]
+            if mpJob and mpJob.active then
+                return mpJob
+            end
+        end
+    end
     return nil
 end
 
@@ -752,6 +870,7 @@ end
 
 function SN2WorkbenchJobManager.resetAll()
     SN2WorkbenchJobManager.jobs = {}
+    SN2WorkbenchJobManager.mpJobs = {}
     if SN2WorkbenchJobManager.tickHooked then
         Events.OnTick.Remove(onSN2WorkbenchJobTick)
         SN2WorkbenchJobManager.tickHooked = false
@@ -879,6 +998,85 @@ onSN2WorkbenchJobTick = function()
 end
 
 -- ============================================================
+-- Timed Action 3B: Multiplayer Handcraft Action (Server-Authoritative)
+-- Plays vanilla recipe anim/sound/duration locally; executes atomically on server.
+-- ============================================================
+
+SN2MPHandcraftAction = ISBaseTimedAction:derive("SN2MPHandcraftAction")
+
+function SN2MPHandcraftAction:isValid()
+    if not self.session or not self.session.active or not self.craftRecipe then
+        return false
+    end
+    return SN2CraftWindow.isSessionInRangeAndPowered(self.session)
+end
+
+function SN2MPHandcraftAction:update()
+    if self.session and self.session.terminalObj and type(self.session.terminalObj) ~= "string" then
+        self.character:faceThisObject(self.session.terminalObj)
+    end
+    if SN2CraftWindow.instance and SN2CraftWindow.instance:getIsVisible() then
+        SN2CraftWindow.instance.statusBannerText = sn2Text("UI_SN2_CraftStageCraft",
+                tostring(self.session.completedCount + 1), tostring(self.session.totalCount))
+    end
+    if self.actionScript then
+        self.character:setMetabolicTarget(self.actionScript:getMetabolics())
+    else
+        self.character:setMetabolicTarget(Metabolics.LightWork)
+    end
+end
+
+function SN2MPHandcraftAction:start()
+    self.session.currentStage = "CRAFT"
+    self.session.currentAction = self
+    local anim = "Loot"
+    if self.actionScript and self.actionScript.getActionAnim then
+        anim = self.actionScript:getActionAnim() or "Loot"
+    end
+    self:setActionAnim(anim)
+    self:setOverrideHandModels(nil, nil)
+    if SN2TransferFlicker and SN2TransferFlicker.start and self.session.terminalObj then
+        SN2TransferFlicker.start(
+            self.session.terminalObj,
+            math.max(1.2, self.maxTime / 30.0),
+            "BOTH",
+            self.session.wirelessItem ~= nil
+        )
+    end
+end
+
+function SN2MPHandcraftAction:stop()
+    ISBaseTimedAction.stop(self)
+    if self.session and self.session.active then
+        SN2CraftWindow.onCraftInterrupted(self.session)
+    end
+end
+
+function SN2MPHandcraftAction:perform()
+    ISBaseTimedAction.perform(self)
+    local s = self.session
+    if not s or not s.active then return end
+    SN2CraftWindow.executeMpServerCraftStep(s, "HAND")
+end
+
+function SN2MPHandcraftAction:new(character, session, craftRecipe)
+    local o = ISBaseTimedAction.new(self, character)
+    o.session = session
+    o.craftRecipe = craftRecipe
+    o.actionScript = craftRecipe and craftRecipe:getTimedActionScript() or nil
+    o.stopOnWalk = true
+    o.stopOnRun = true
+    if character and character.isTimedActionInstant and character:isTimedActionInstant() then
+        o.maxTime = 1
+    elseif craftRecipe then
+        o.maxTime = math.max(1, math.floor((craftRecipe:getTime(character) * 5) + 0.5))
+    else
+        o.maxTime = 30
+    end
+    return o
+end
+
+-- ============================================================
 -- Timed Action 4: Smart Workbench Assist Craft Action
 -- Player stands at terminal playing Loot anim; up to 300% speed;
 -- earns full recipe XP; workbenches pulse blue & animate sparks.
@@ -892,6 +1090,9 @@ function SN2AssistWorkbenchCraftAction:isValid()
     end
     if not SN2CraftWindow.isSessionInRangeAndPowered(self.session) then
         return false
+    end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() and type(self.session.terminalObj) == "string" then
+        return SN2CraftWindow.instance and SN2CraftWindow.instance.hasWorkbench == true
     end
     local st = StorageNetwork2 and StorageNetwork2.inspectTerminalState(self.session.terminalObj)
     return st and st.hasWorkbench == true
@@ -909,8 +1110,8 @@ function SN2AssistWorkbenchCraftAction:update()
     if now - (self.lastAnimMs or 0) >= 120 then
         self.lastAnimMs = now
         self.animFrame = ((self.animFrame or 0) % 3) + 1
-        if StorageNetwork2 and self.session and self.session.terminalObj then
-            StorageNetwork2.setWorkbenchWorkingAnimation(self.session.terminalObj, true, self.animFrame)
+        if self.session and self.session.terminalObj then
+            notifyWorkbenchAnim(self.session.terminalObj, true, self.animFrame)
         end
     end
 end
@@ -931,14 +1132,14 @@ function SN2AssistWorkbenchCraftAction:start()
         SN2CraftWindow.instance.statusBannerText = sn2Text("UI_SN2_CraftStageAssist",
                 tostring(self.session.completedCount + 1), tostring(self.session.totalCount))
     end
-    if StorageNetwork2 and self.session and self.session.terminalObj then
-        StorageNetwork2.setWorkbenchWorkingAnimation(self.session.terminalObj, true, 1)
+    if self.session and self.session.terminalObj then
+        notifyWorkbenchAnim(self.session.terminalObj, true, 1)
     end
 end
 
 function SN2AssistWorkbenchCraftAction:stop()
-    if StorageNetwork2 and self.session and self.session.terminalObj then
-        StorageNetwork2.setWorkbenchWorkingAnimation(self.session.terminalObj, false, 0)
+    if self.session and self.session.terminalObj then
+        notifyWorkbenchAnim(self.session.terminalObj, false, 0)
     end
     ISBaseTimedAction.stop(self)
     if self.session and self.session.active then
@@ -950,17 +1151,22 @@ function SN2AssistWorkbenchCraftAction:perform()
     ISBaseTimedAction.perform(self)
     local s = self.session
     if not s or not s.active then
-        if StorageNetwork2 and s and s.terminalObj then
-            StorageNetwork2.setWorkbenchWorkingAnimation(s.terminalObj, false, 0)
+        if s and s.terminalObj then
+            notifyWorkbenchAnim(s.terminalObj, false, 0)
         end
+        return
+    end
+
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2CraftWindow.executeMpServerCraftStep(s, "ASSIST")
         return
     end
 
     s.grantXp = true
     local okCraft, errReason = executeWorkbenchSingleCraft(s)
     if not okCraft then
-        if StorageNetwork2 and s.terminalObj then
-            StorageNetwork2.setWorkbenchWorkingAnimation(s.terminalObj, false, 0)
+        if s.terminalObj then
+            notifyWorkbenchAnim(s.terminalObj, false, 0)
         end
         SN2CraftWindow.onCraftError(s, errReason)
         return
@@ -976,8 +1182,8 @@ function SN2AssistWorkbenchCraftAction:perform()
     else
         s.active = false
         s.currentStage = "DONE"
-        if StorageNetwork2 and s.terminalObj then
-            StorageNetwork2.setWorkbenchWorkingAnimation(s.terminalObj, false, 0)
+        if s.terminalObj then
+            notifyWorkbenchAnim(s.terminalObj, false, 0)
         end
         if SN2CraftWindow.activeSession == s then
             SN2CraftWindow.activeSession = nil
@@ -1067,6 +1273,9 @@ function SN2CraftWindow.isSessionInRangeAndPowered(session)
             if StorageNetwork2.getWirelessBatteryLevel(session.wirelessItem) <= 0.0001 then
                 return false
             end
+        end
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            return true
         end
         local state = StorageNetwork2.inspectTerminalState(session.terminalObj)
         if not state or not state.valid or state.conflict or not state.powered or not state.hasWirelessStation then
@@ -1351,6 +1560,65 @@ function SN2CraftWindow.onCraftInterrupted(session)
     SN2CraftWindow.markInstanceDirty()
 end
 
+function SN2CraftWindow.executeMpServerCraftStep(session, mode)
+    if not session or not session.active then return end
+    local payload = SN2Net.buildTargetArgs(session.terminalObj, session.wirelessItem)
+    payload.recipeName = session.recipeName
+    payload.preferredTypes = session.preferredTypes
+    payload.outputMode = session.outputMode or "TERMINAL"
+    payload.grantXp = (session.grantXp ~= false)
+
+    SN2Net.request("craftExecuteStep", payload, function(res)
+        if not session.active then
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            return
+        end
+        if not (res and res.ok) then
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            SN2CraftWindow.onCraftError(session, (res and res.reason) or "MISSING_INPUTS")
+            return
+        end
+
+        session.completedCount = session.completedCount + 1
+        ISInventoryPage.renderDirty = true
+        SN2CraftWindow.markInstanceDirty()
+        if SN2TerminalWindow and SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+            SN2TerminalWindow.instance:refreshData()
+        end
+
+        local craftRecipe = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(session.recipeName)
+        if session.completedCount < session.totalCount
+                and craftRecipe
+                and SN2CraftWindow.isSessionInRangeAndPowered(session) then
+            if mode == "ASSIST" then
+                local nextAct = SN2AssistWorkbenchCraftAction:new(session.player, session)
+                ISTimedActionQueue.add(nextAct)
+            else
+                local nextAct = SN2MPHandcraftAction:new(session.player, session, craftRecipe)
+                ISTimedActionQueue.add(nextAct)
+            end
+        else
+            session.active = false
+            session.currentStage = "DONE"
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            if SN2CraftWindow.activeSession == session then
+                SN2CraftWindow.activeSession = nil
+            end
+            if SN2CraftWindow.instance and SN2CraftWindow.instance:getIsVisible() then
+                SN2CraftWindow.instance.statusBannerText = sn2Text("UI_SN2_CraftDone",
+                        tostring(session.completedCount), tostring(session.totalCount))
+                SN2CraftWindow.instance:updateControlStates()
+            end
+        end
+    end)
+end
+
 function SN2CraftWindow.onCraftError(session, reason)
     if not session then return end
     session.active = false
@@ -1364,6 +1632,65 @@ function SN2CraftWindow.onCraftError(session, reason)
     end
     ISInventoryPage.renderDirty = true
     SN2CraftWindow.markInstanceDirty()
+end
+
+function SN2CraftWindow.executeMpServerCraftStep(session, mode)
+    if not session or not session.active then return end
+    local payload = SN2Net.buildTargetArgs(session.terminalObj, session.wirelessItem)
+    payload.recipeName = session.recipeName
+    payload.preferredTypes = session.preferredTypes
+    payload.outputMode = session.outputMode or "TERMINAL"
+    payload.grantXp = (session.grantXp ~= false)
+
+    SN2Net.request("craftExecuteStep", payload, function(res)
+        if not session.active then
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            return
+        end
+        if not (res and res.ok) then
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            SN2CraftWindow.onCraftError(session, (res and res.reason) or "MISSING_INPUTS")
+            return
+        end
+
+        session.completedCount = session.completedCount + 1
+        ISInventoryPage.renderDirty = true
+        SN2CraftWindow.markInstanceDirty()
+        if SN2TerminalWindow and SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+            SN2TerminalWindow.instance:refreshData()
+        end
+
+        local craftRecipe = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(session.recipeName)
+        if session.completedCount < session.totalCount
+                and craftRecipe
+                and SN2CraftWindow.isSessionInRangeAndPowered(session) then
+            if mode == "ASSIST" then
+                local nextAct = SN2AssistWorkbenchCraftAction:new(session.player, session)
+                ISTimedActionQueue.add(nextAct)
+            else
+                local nextAct = SN2MPHandcraftAction:new(session.player, session, craftRecipe)
+                ISTimedActionQueue.add(nextAct)
+            end
+        else
+            session.active = false
+            session.currentStage = "DONE"
+            if mode == "ASSIST" and session.terminalObj then
+                notifyWorkbenchAnim(session.terminalObj, false, 0)
+            end
+            if SN2CraftWindow.activeSession == session then
+                SN2CraftWindow.activeSession = nil
+            end
+            if SN2CraftWindow.instance and SN2CraftWindow.instance:getIsVisible() then
+                SN2CraftWindow.instance.statusBannerText = sn2Text("UI_SN2_CraftDone",
+                        tostring(session.completedCount), tostring(session.totalCount))
+                SN2CraftWindow.instance:updateControlStates()
+            end
+        end
+    end)
 end
 
 -- ============================================================
@@ -1795,8 +2122,36 @@ function SN2CraftWindow:refreshRecipes(preserveSelection)
     local player = getSpecificPlayer(self.playerNum)
     if not player or not self.terminalObj or not StorageNetwork2 then return end
 
-    local realTbl = SN2CraftUtils.collectRealContainersTable(player, self.playerNum)
     local searchText = self.searchEntry and self.searchEntry:getInternalText() or ""
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local gen = (self._craftQueryGen or 0) + 1
+        self._craftQueryGen = gen
+        local payload = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+        payload.search = searchText
+        payload.category = self.categoryFilter or "ALL"
+        payload.onlyCraftable = self.onlyCraftable == true
+
+        SN2Net.request("craftQuery", payload, function(res)
+            if SN2CraftWindow.instance ~= self or not self:getIsVisible() or self._craftQueryGen ~= gen then
+                return
+            end
+            if res and res.ok == false and res.reason == "NOT_MEMBER" then
+                local p = getSpecificPlayer(self.playerNum)
+                if p and p.Say then p:Say(sn2Text("UI_SN2_NotMember")) end
+                if SN2TerminalWindow and SN2TerminalWindow.instance then
+                    SN2TerminalWindow.instance:close()
+                end
+                return
+            end
+            if res and res.activeJob and SN2WorkbenchJobManager and SN2WorkbenchJobManager.onServerJobStatus then
+                SN2WorkbenchJobManager.onServerJobStatus(res.activeJob)
+            end
+            self:applyCraftQueryResponse(res, preserveSelection)
+        end)
+        return
+    end
+
+    local realTbl = SN2CraftUtils.collectRealContainersTable(player, self.playerNum)
     local res = StorageNetwork2.queryCraftRecipes(
             self.terminalObj,
             player,
@@ -1805,6 +2160,10 @@ function SN2CraftWindow:refreshRecipes(preserveSelection)
             self.categoryFilter or "ALL",
             self.onlyCraftable
     )
+    self:applyCraftQueryResponse(res, preserveSelection)
+end
+
+function SN2CraftWindow:applyCraftQueryResponse(res, preserveSelection)
 
     local prevHasBench = self.hasWorkbench
     self.recipeSummary = res
@@ -1869,8 +2228,25 @@ function SN2CraftWindow:refreshDetail()
         self:rebuildRenderCache()
         return
     end
-    local realTbl = SN2CraftUtils.collectRealContainersTable(player, self.playerNum)
+
     local prefs = SN2CraftPanel.getRecipePreferredInputs(player, self.selectedRecipeName)
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local gen = (self._craftDetailGen or 0) + 1
+        self._craftDetailGen = gen
+        local payload = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+        payload.recipeName = self.selectedRecipeName
+        payload.preferredTypes = prefs
+
+        SN2Net.request("craftDetail", payload, function(detail)
+            if SN2CraftWindow.instance ~= self or not self:getIsVisible() or self._craftDetailGen ~= gen then
+                return
+            end
+            self:applyCraftDetailResponse(detail)
+        end)
+        return
+    end
+
+    local realTbl = SN2CraftUtils.collectRealContainersTable(player, self.playerNum)
     local detail = StorageNetwork2.getCraftRecipeDetail(
             self.terminalObj,
             player,
@@ -1878,6 +2254,10 @@ function SN2CraftWindow:refreshDetail()
             self.selectedRecipeName,
             prefs
     )
+    self:applyCraftDetailResponse(detail)
+end
+
+function SN2CraftWindow:applyCraftDetailResponse(detail)
     self.selectedDetail = detail
     if detail and detail.hasWorkbench ~= nil then
         local prevHasBench = self.hasWorkbench
@@ -2116,6 +2496,16 @@ function SN2CraftWindow:onClickStartOrStop()
 
     local existingJob = SN2WorkbenchJobManager.getJob(self.terminalObj)
     if existingJob then
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            local stopArgs = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+            SN2Net.request("wbStop", stopArgs, function(res)
+                if res and not res.ok and SN2CraftWindow.instance == self and self:getIsVisible() then
+                    self.statusBannerText = sn2Text("UI_SN2_CraftErr_" .. tostring(res.reason or "MISSING_INPUTS"))
+                    self:updateControlStates()
+                end
+            end)
+            return
+        end
         SN2WorkbenchJobManager.stopJob(self.terminalObj, sn2Text("UI_SN2_CraftStopped"))
         return
     end
@@ -2125,7 +2515,7 @@ function SN2CraftWindow:onClickStartOrStop()
         active.active = false
         ISTimedActionQueue.clear(player)
         if active.useWorkbench and active.terminalObj and StorageNetwork2 then
-            StorageNetwork2.setWorkbenchWorkingAnimation(active.terminalObj, false, 0)
+            notifyWorkbenchAnim(active.terminalObj, false, 0)
         end
         SN2CraftWindow.executeToolReturns(active)
         SN2CraftWindow.activeSession = nil
@@ -2149,15 +2539,33 @@ function SN2CraftWindow:onClickStartOrStop()
     end
 
     local termState = StorageNetwork2 and StorageNetwork2.inspectTerminalState(self.terminalObj)
-    local useBench = (termState and termState.hasWorkbench == true) or false
+    local useBench = (termState and termState.valid and termState.hasWorkbench == true) or (self.hasWorkbench == true)
     self.hasWorkbench = useBench
-    self.workbenchCount = math.floor((termState and termState.workbenchCount) or 0)
+    if termState and termState.valid and termState.workbenchCount ~= nil then
+        self.workbenchCount = math.floor(termState.workbenchCount or 0)
+    end
 
     local prefs = SN2CraftPanel.getRecipePreferredInputs(player, self.selectedRecipeName)
     local outMode = SN2CraftWindow.getPreferredOutputMode(player)
     local wbMode = SN2CraftWindow.getPreferredWorkbenchMode(player)
 
     if useBench and wbMode == "DELEGATED" then
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            local wbArgs = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+            wbArgs.recipeName = self.selectedRecipeName
+            wbArgs.preferredTypes = prefs
+            wbArgs.totalCount = qty
+            SN2Net.request("wbStart", wbArgs, function(res)
+                if SN2CraftWindow.instance ~= self or not self:getIsVisible() then return end
+                if res and res.ok and res.job then
+                    SN2WorkbenchJobManager.onServerJobStatus(res.job)
+                else
+                    self.statusBannerText = sn2Text("UI_SN2_CraftErr_" .. tostring((res and res.reason) or "MISSING_INPUTS"))
+                    self:updateControlStates()
+                end
+            end)
+            return
+        end
         SN2WorkbenchJobManager.startJob(player, self.playerNum, self.terminalObj, self.selectedRecipeName, prefs, qty, "TERMINAL", self.wirelessItem)
         self:updateControlStates()
         return
@@ -2189,6 +2597,16 @@ function SN2CraftWindow:onClickStartOrStop()
         self.statusBannerText = sn2Text("UI_SN2_CraftStageAssist", "1", tostring(qty))
         local assistAct = SN2AssistWorkbenchCraftAction:new(player, session)
         ISTimedActionQueue.add(assistAct)
+    elseif SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local craftRecipe = ScriptManager and ScriptManager.instance and ScriptManager.instance:getCraftRecipe(self.selectedRecipeName)
+        if craftRecipe then
+            self.statusBannerText = sn2Text("UI_SN2_CraftStageCraft", "1", tostring(qty))
+            local mpAct = SN2MPHandcraftAction:new(player, session, craftRecipe)
+            ISTimedActionQueue.add(mpAct)
+        else
+            session.active = false
+            SN2CraftWindow.activeSession = nil
+        end
     else
         self.statusBannerText = sn2Text("UI_SN2_CraftStagePrep", "1", tostring(qty))
         local prepAction = SN2CraftStepPrepareAction:new(player, session)
@@ -2493,7 +2911,12 @@ function SN2CraftWindow:render()
     self:drawRectBorder(rx, py, rw, ph, 0.90, 0.36, 0.36, 0.40)
     local bgJob = SN2WorkbenchJobManager.getJob(self.terminalObj)
     if bgJob and bgJob.totalCount > 0 then
-        local subProg = math.min(1.0, math.max(0.0, (bgJob.currentTime or 0) / math.max(1, bgJob.maxTime or 1)))
+        local subProg = 0.0
+        if bgJob.stepStartedMs and bgJob.stepDurationMs then
+            subProg = math.min(1.0, math.max(0.0, (getTimestampMs() - bgJob.stepStartedMs) / math.max(1, bgJob.stepDurationMs)))
+        else
+            subProg = math.min(1.0, math.max(0.0, (bgJob.currentTime or 0) / math.max(1, bgJob.maxTime or 1)))
+        end
         local frac = math.min(1.0, math.max(0.0, (bgJob.completedCount + subProg) / bgJob.totalCount))
         self:drawRect(rx + 1, py + 1, math.floor((rw - 2) * frac), ph - 2, 0.90, 0.22, 0.56, 0.78)
         if not self.statusBannerText or self.statusBannerText == "" then

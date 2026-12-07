@@ -1,7 +1,36 @@
+require "StorageNetwork2/SN2_NetClient"
 require "StorageNetwork2/SN2_TerminalUI"
 require "StorageNetwork2/SN2_TransferAction"
 require "StorageNetwork2/SN2_CraftUI"
 require "Moveables/ISMoveableSpriteProps"
+
+local function notifyRefreshAtSquare(sq)
+    if not sq then return end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.notify("refreshNet", { x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+    elseif StorageNetwork2 and StorageNetwork2.refreshNetworkAtSquare then
+        StorageNetwork2.refreshNetworkAtSquare(sq)
+    end
+end
+
+local function notifyTerminalClaimed(obj, player)
+    if not obj or not obj.getSquare then return end
+    local sq = obj:getSquare()
+    if not sq then return end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.notify("claimTerminal", { x = sq:getX(), y = sq:getY(), z = sq:getZ(), tx = sq:getX(), ty = sq:getY(), tz = sq:getZ() })
+    elseif StorageNetwork2 and StorageNetwork2.registerTerminalCreator and player then
+        StorageNetwork2.registerTerminalCreator(obj, player)
+    end
+end
+
+local function syncTraitsForPlayer(player)
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.notify("syncMyTraits", {})
+    elseif StorageNetwork2 and StorageNetwork2.syncPlayerTraits and player then
+        StorageNetwork2.syncPlayerTraits(player)
+    end
+end
 require "ISUI/ISInventoryPane"
 require "Hotbar/ISHotbar"
 
@@ -388,7 +417,7 @@ local function placeDeviceAtSquare(player, square, deviceType)
                 partObj:transmitCompleteItemToServer()
             end
         end
-        StorageNetwork2.refreshNetworkAtSquare(square)
+        notifyRefreshAtSquare(square)
         return
     end
 
@@ -417,11 +446,13 @@ local function placeDeviceAtSquare(player, square, deviceType)
 
     square:RecalcProperties()
     square:RecalcAllWithNeighbours(true)
-    StorageNetwork2.refreshNetworkAtSquare(square)
-
     if isClient() and obj.transmitCompleteItemToServer then
         obj:transmitCompleteItemToServer()
     end
+    if deviceType == "TERMINAL" then
+        notifyTerminalClaimed(obj, player)
+    end
+    notifyRefreshAtSquare(square)
 end
 
 local function rotateDeviceObject(devObj)
@@ -478,15 +509,15 @@ local function rotateDeviceObject(devObj)
 
         initSN2ObjectMetadata(anchorObj, "WORKBENCH", newDir, 0)
         initSN2ObjectMetadata(secondObj, "WORKBENCH", newDir, 1)
-        StorageNetwork2.refreshNetworkAtSquare(anchorSq)
+        notifyRefreshAtSquare(anchorSq)
         if secondOldSq and secondOldSq ~= secondNewSq then
-            StorageNetwork2.refreshNetworkAtSquare(secondOldSq)
+            notifyRefreshAtSquare(secondOldSq)
         end
         return
     end
 
     md.sn2Dir = newDir
-    StorageNetwork2.refreshNetworkForObject(devObj)
+    notifyRefreshAtSquare(devObj:getSquare())
 end
 
 local function removeDeviceObject(player, devObj)
@@ -524,10 +555,10 @@ local function removeDeviceObject(player, devObj)
         removeSingle(sq, devObj)
         removeSingle(pairSq, pairObj)
         if sq and StorageNetwork2 then
-            StorageNetwork2.refreshNetworkAtSquare(sq)
+            notifyRefreshAtSquare(sq)
         end
         if pairSq and StorageNetwork2 then
-            StorageNetwork2.refreshNetworkAtSquare(pairSq)
+            notifyRefreshAtSquare(pairSq)
         end
         return
     end
@@ -563,7 +594,7 @@ local function removeDeviceObject(player, devObj)
         sq:RecalcProperties()
         sq:RecalcAllWithNeighbours(true)
         if StorageNetwork2 then
-            StorageNetwork2.refreshNetworkAtSquare(sq)
+            notifyRefreshAtSquare(sq)
         end
     end
 end
@@ -701,7 +732,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if devType == "WORKBENCH" then
                 StorageNetwork2.removeWorkbenchLightAtSquare(_square)
             end
-            StorageNetwork2.refreshNetworkAtSquare(_square)
+            notifyRefreshAtSquare(_square)
         end
         return item
     end
@@ -718,12 +749,15 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                     local cType = getSN2DeviceType(cand)
                     if cType == devType then
                         initSN2ObjectMetadata(cand, devType, devDir or "s", devHalf)
+                        if devType == "TERMINAL" then
+                            notifyTerminalClaimed(cand, _character)
+                        end
                         break
                     end
                 end
             end
             if StorageNetwork2 then
-                StorageNetwork2.refreshNetworkAtSquare(_square)
+                notifyRefreshAtSquare(_square)
             end
         end
     end
@@ -744,7 +778,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
                     end
                 end
             end
-            StorageNetwork2.refreshNetworkAtSquare(_square)
+            notifyRefreshAtSquare(_square)
         end
     end
 
@@ -804,7 +838,7 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
             if devType == "WORKBENCH" then
                 StorageNetwork2.removeWorkbenchLightAtSquare(_square)
             end
-            StorageNetwork2.refreshNetworkAtSquare(_square)
+            notifyRefreshAtSquare(_square)
         end
         return added
     end
@@ -873,9 +907,12 @@ function SN2BuildCallbacks.onCreate(params)
     if devType and DEVICE_META[devType] then
         obj:setName(DEVICE_META[devType].displayName)
         initSN2ObjectMetadata(obj, devType, devDir or "s", devHalf)
+        if devType == "TERMINAL" then
+            notifyTerminalClaimed(obj, getPlayer and getPlayer() or nil)
+        end
         local sq = obj:getSquare()
         if sq and StorageNetwork2 then
-            StorageNetwork2.refreshNetworkAtSquare(sq)
+            notifyRefreshAtSquare(sq)
         end
     end
     return nil
@@ -905,18 +942,21 @@ local function onSN2LoadGridsquare(square)
             local _, d, h = parseSpriteMeta(spr and spr:getName())
             initSN2ObjectMetadata(obj, t, d, h)
             if t == "TERMINAL" then
-                StorageNetwork2.migrateLegacyTerminalIfNeeded(obj)
+                if not (SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()) then
+                    StorageNetwork2.migrateLegacyTerminalIfNeeded(obj)
+                end
                 trackedTerminals[obj] = true
             end
         end
     end
     if foundAny then
-        StorageNetwork2.refreshNetworkAtSquare(square)
+        notifyRefreshAtSquare(square)
     end
 end
 
 local function onSN2EveryOneMinute()
     if not StorageNetwork2 then return end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then return end
     local stale = {}
     for termObj, _ in pairs(trackedTerminals) do
         local sq = termObj and termObj.getSquare and termObj:getSquare()
@@ -934,11 +974,20 @@ end
 
 local function onSN2GameStart()
     trackedTerminals = {}
+    if SN2Net and SN2Net.resetAll then
+        SN2Net.resetAll()
+    end
     if SN2TerminalWindow then
         SN2TerminalWindow.instance = nil
     end
     if SN2UpgradeWindow then
         SN2UpgradeWindow.instance = nil
+    end
+    if SN2MembersWindow then
+        SN2MembersWindow.instance = nil
+    end
+    if SN2MemberInviteModal then
+        SN2MemberInviteModal.instance = nil
     end
     if SN2Perf then
         SN2Perf.enabled = false
@@ -971,6 +1020,16 @@ local function onSN2GameStart()
     end
     if SN2_EnsureDeferredHooks then
         SN2_EnsureDeferredHooks()
+    end
+    local localPlayer = getSpecificPlayer and getSpecificPlayer(0) or (getPlayer and getPlayer())
+    if localPlayer then
+        syncTraitsForPlayer(localPlayer)
+    end
+end
+
+local function onSN2CreatePlayer(playerIndex, player)
+    if player then
+        syncTraitsForPlayer(player)
     end
 end
 
@@ -1045,6 +1104,9 @@ local function getWirelessTerminalOpenStatus(item)
     if bat <= 0.0001 then
         return false, getText("UI_SN2_WirelessBatteryEmpty")
     end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        return true
+    end
     local st = StorageNetwork2.inspectTerminalState(netId)
     if not st or not st.valid then
         return false, getText("UI_SN2_WirelessNotFound")
@@ -1085,17 +1147,35 @@ local function bindWirelessItemToTerminal(player, terminalObj, wItem)
         player:Say(getText("UI_SN2_CtxTooFar"))
         return
     end
-    local res = StorageNetwork2.bindWirelessTerminal(terminalObj, wItem)
-    if res and res.ok then
-        local msg = getText("UI_SN2_WirelessBoundSuccess",
-            tostring(math.floor(res.x or tSq:getX())),
-            tostring(math.floor(res.y or tSq:getY())),
-            tostring(math.floor(res.z or tSq:getZ())))
-        if not res.hasWirelessStation then
-            msg = msg .. " " .. getText("UI_SN2_WirelessBoundNeedStation")
+    local function handleBindRes(res)
+        if res and res.ok then
+            local msg = getText("UI_SN2_WirelessBoundSuccess",
+                tostring(math.floor(res.x or tSq:getX())),
+                tostring(math.floor(res.y or tSq:getY())),
+                tostring(math.floor(res.z or tSq:getZ())))
+            if not res.hasWirelessStation then
+                msg = msg .. " " .. getText("UI_SN2_WirelessBoundNeedStation")
+            end
+            player:Say(msg)
+        elseif res and res.reason == "SAFEHOUSE_DENIED" then
+            player:Say(getText("UI_SN2_SafehouseDenied"))
+        elseif res and res.reason == "NOT_MEMBER" then
+            player:Say(getText("UI_SN2_NotMember"))
         end
-        player:Say(msg)
     end
+
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.request("bindWireless", {
+            tx = tSq:getX(),
+            ty = tSq:getY(),
+            tz = tSq:getZ(),
+            wirelessItemId = wItem:getID(),
+        }, handleBindRes)
+        return
+    end
+
+    local res = StorageNetwork2.bindWirelessTerminal(terminalObj, wItem)
+    handleBindRes(res)
 end
 
 function SN2_TryOpenPhysicalTerminal(playerNum, targetObj)
@@ -1107,7 +1187,7 @@ function SN2_TryOpenPhysicalTerminal(playerNum, targetObj)
     local st = StorageNetwork2.inspectTerminalState(targetObj)
     if not SN2TransferFlicker.isActive(targetObj)
             and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(targetObj)) then
-        StorageNetwork2.refreshNetworkForObject(targetObj)
+        notifyRefreshAtSquare(tSq)
     end
 
     if st and st.conflict then
@@ -1153,7 +1233,7 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
         local st = StorageNetwork2.inspectTerminalState(solidObj)
         if not SN2TransferFlicker.isActive(solidObj)
                 and not (SN2CraftWindow and SN2CraftWindow.isWorkbenchAnimating and SN2CraftWindow.isWorkbenchAnimating(solidObj)) then
-            StorageNetwork2.refreshNetworkForObject(solidObj)
+            notifyRefreshAtSquare(solidObj:getSquare())
         end
 
         if st and st.conflict then
@@ -1212,6 +1292,25 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
                     player:Say(getText("UI_SN2_CtxTooFar"))
                     return
                 end
+                if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+                    SN2Net.request("removeBattery", {
+                        tx = tSq:getX(),
+                        ty = tSq:getY(),
+                        tz = tSq:getZ(),
+                    }, function(rRes)
+                        if rRes and rRes.ok then
+                            player:Say(getText("UI_SN2_TermBatteryRemoved", tostring(rRes.name or batName)))
+                            if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+                                SN2TerminalWindow.instance:refreshData()
+                            end
+                        elseif rRes and rRes.reason == "SAFEHOUSE_DENIED" then
+                            player:Say(getText("UI_SN2_SafehouseDenied"))
+                        elseif rRes and rRes.reason == "NOT_MEMBER" then
+                            player:Say(getText("UI_SN2_NotMember"))
+                        end
+                    end)
+                    return
+                end
                 local rRes = StorageNetwork2.removeTerminalBattery(targetObj, player:getInventory())
                 if rRes and rRes.ok then
                     player:Say(getText("UI_SN2_TermBatteryRemoved", tostring(rRes.name or batName)))
@@ -1221,28 +1320,51 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
                 end
             end)
         else
+            local function tryInstallTerminalBattery(targetObj, bItem)
+                local tSq = targetObj:getSquare()
+                if not tSq then return end
+                local openDist = SN2_GetInteractRange and SN2_GetInteractRange() or OPEN_MAX_DIST
+                local dx = player:getX() - (tSq:getX() + 0.5)
+                local dy = player:getY() - (tSq:getY() + 0.5)
+                local dz = math.abs(player:getZ() - tSq:getZ())
+                if dz > 0 or (dx * dx + dy * dy) > (openDist * openDist) then
+                    player:Say(getText("UI_SN2_CtxTooFar"))
+                    return
+                end
+                if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+                    SN2Net.request("installBattery", {
+                        tx = tSq:getX(),
+                        ty = tSq:getY(),
+                        tz = tSq:getZ(),
+                        batteryItemId = bItem:getID(),
+                    }, function(iRes)
+                        if iRes and iRes.ok then
+                            player:Say(getText("UI_SN2_TermBatteryInstalled", tostring(iRes.name or bItem:getDisplayName())))
+                            if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+                                SN2TerminalWindow.instance:refreshData()
+                            end
+                        elseif iRes and iRes.reason == "SAFEHOUSE_DENIED" then
+                            player:Say(getText("UI_SN2_SafehouseDenied"))
+                        elseif iRes and iRes.reason == "NOT_MEMBER" then
+                            player:Say(getText("UI_SN2_NotMember"))
+                        end
+                    end)
+                    return
+                end
+                local iRes = StorageNetwork2.installTerminalBattery(targetObj, bItem)
+                if iRes and iRes.ok then
+                    player:Say(getText("UI_SN2_TermBatteryInstalled", tostring(iRes.name or bItem:getDisplayName())))
+                    if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
+                        SN2TerminalWindow.instance:refreshData()
+                    end
+                end
+            end
             local bats = findSupportedTerminalBatteries(player)
             if #bats == 1 then
                 local bItem = bats[1]
                 local pct = math.floor(StorageNetwork2.getWirelessBatteryLevel(bItem) * 100 + 0.5)
                 context:addOption(getText("UI_SN2_CtxInsertTermBatteryOne", tostring(bItem:getDisplayName()), tostring(pct) .. "%"), solidObj, function(targetObj)
-                    local tSq = targetObj:getSquare()
-                    if not tSq then return end
-                    local openDist = SN2_GetInteractRange and SN2_GetInteractRange() or OPEN_MAX_DIST
-                    local dx = player:getX() - (tSq:getX() + 0.5)
-                    local dy = player:getY() - (tSq:getY() + 0.5)
-                    local dz = math.abs(player:getZ() - tSq:getZ())
-                    if dz > 0 or (dx * dx + dy * dy) > (openDist * openDist) then
-                        player:Say(getText("UI_SN2_CtxTooFar"))
-                        return
-                    end
-                    local iRes = StorageNetwork2.installTerminalBattery(targetObj, bItem)
-                    if iRes and iRes.ok then
-                        player:Say(getText("UI_SN2_TermBatteryInstalled", tostring(iRes.name or bItem:getDisplayName())))
-                        if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-                            SN2TerminalWindow.instance:refreshData()
-                        end
-                    end
+                    tryInstallTerminalBattery(targetObj, bItem)
                 end)
             elseif #bats > 1 then
                 local batOpt = context:addOption(getText("UI_SN2_CtxInsertTermBattery"), nil, nil)
@@ -1251,23 +1373,7 @@ local function onSN2FillWorldContextMenu(playerNum, context, worldobjects, test)
                 for idx, bItem in ipairs(bats) do
                     local pct = math.floor(StorageNetwork2.getWirelessBatteryLevel(bItem) * 100 + 0.5)
                     batSub:addOption("#" .. tostring(idx) .. " " .. tostring(bItem:getDisplayName()) .. " (" .. tostring(pct) .. "%)", solidObj, function(targetObj)
-                        local tSq = targetObj:getSquare()
-                        if not tSq then return end
-                        local openDist = SN2_GetInteractRange and SN2_GetInteractRange() or OPEN_MAX_DIST
-                        local dx = player:getX() - (tSq:getX() + 0.5)
-                        local dy = player:getY() - (tSq:getY() + 0.5)
-                        local dz = math.abs(player:getZ() - tSq:getZ())
-                        if dz > 0 or (dx * dx + dy * dy) > (openDist * openDist) then
-                            player:Say(getText("UI_SN2_CtxTooFar"))
-                            return
-                        end
-                        local iRes = StorageNetwork2.installTerminalBattery(targetObj, bItem)
-                        if iRes and iRes.ok then
-                            player:Say(getText("UI_SN2_TermBatteryInstalled", tostring(iRes.name or bItem:getDisplayName())))
-                            if SN2TerminalWindow.instance and SN2TerminalWindow.instance:getIsVisible() then
-                                SN2TerminalWindow.instance:refreshData()
-                            end
-                        end
+                        tryInstallTerminalBattery(targetObj, bItem)
                     end)
                 end
             end
@@ -1369,7 +1475,7 @@ local function onSN2FillInventoryContextMenu(playerNum, context, items)
 
     local eligibleDeposit = {}
     for _, item in ipairs(unwrapped) do
-        if item and item ~= termWin.wirelessItem and not player:isEquipped(item) and not player:isAttachedItem(item) then
+        if item and item ~= termWin.wirelessItem and not SN2_IsDepositBlockedByEquip(player, item) then
             table.insert(eligibleDeposit, item)
         end
     end
@@ -1402,6 +1508,9 @@ if Events.OnLoadedTileDefinitions then
     Events.OnLoadedTileDefinitions.Add(ensureSpritesEarly)
 end
 Events.OnGameStart.Add(onSN2GameStart)
+if Events.OnCreatePlayer then
+    Events.OnCreatePlayer.Add(onSN2CreatePlayer)
+end
 Events.OnSave.Add(onSN2Save)
 Events.LoadGridsquare.Add(onSN2LoadGridsquare)
 Events.EveryOneMinute.Add(onSN2EveryOneMinute)
@@ -1473,17 +1582,19 @@ function SN2_EnsureDeferredHooks()
             if object and not getCore():isTutorial() then
                 local speed = UIManager.getSpeedControls() and UIManager.getSpeedControls():getCurrentGameSpeed()
                 local isPaused = (speed == 0)
-                local playerNum = 0
-                local playerObj = getSpecificPlayer(playerNum)
+                local numPlayers = (getNumActivePlayers and getNumActivePlayers()) or 1
                 local cell = getCell()
-                local drag = cell and cell:getDrag(playerNum) or nil
-                if not isPaused and playerObj and playerObj:isAlive() and not playerObj:isAiming() and drag == nil then
-                    local hit = findTerminalAtScreenClick(playerNum, { object }, x, y)
-                    if hit and getSN2DeviceType(hit) == "TERMINAL" then
-                        local sq = hit:getSquare()
-                        if sq and sq:isSeen(playerNum) then
-                            SN2_TryOpenPhysicalTerminal(playerNum, hit)
-                            return
+                for playerNum = 0, numPlayers - 1 do
+                    local playerObj = getSpecificPlayer(playerNum)
+                    local drag = cell and cell:getDrag(playerNum) or nil
+                    if not isPaused and playerObj and playerObj:isAlive() and not playerObj:isAiming() and drag == nil then
+                        local hit = findTerminalAtScreenClick(playerNum, { object }, x, y)
+                        if hit and getSN2DeviceType(hit) == "TERMINAL" then
+                            local sq = hit:getSquare()
+                            if sq and sq:isSeen(playerNum) then
+                                SN2_TryOpenPhysicalTerminal(playerNum, hit)
+                                return
+                            end
                         end
                     end
                 end

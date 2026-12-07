@@ -1,5 +1,9 @@
 package com.storagenetwork2;
 
+import zombie.characters.IsoGameCharacter;
+import zombie.characters.IsoPlayer;
+import zombie.scripting.objects.CharacterTrait;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -31,6 +35,97 @@ public final class NetworkVaultManager {
     private static final int FORMAT_VERSION_V5 = 5;
     private static final int FORMAT_VERSION_V6 = 6;
     private static final int FORMAT_VERSION_V7 = 7;
+    private static final int FORMAT_VERSION_V8 = 8;
+
+    public static final class MemberRecord {
+        public final String username;
+        public String displayName;
+        public int traitState; // +1 = ORGANIZED, 0 = NORMAL, -1 = DISORGANIZED
+
+        public MemberRecord(String username, String displayName, int traitState) {
+            this.username = username != null ? username : "";
+            this.displayName = (displayName != null && !displayName.isEmpty()) ? displayName : this.username;
+            this.traitState = clampTraitState(traitState);
+        }
+    }
+
+    public static final class NetworkMembership {
+        public String adminUsername = "";
+        public final Map<String, MemberRecord> members = new LinkedHashMap<>();
+    }
+
+    private static int clampTraitState(int state) {
+        if (state > 0) return 1;
+        if (state < 0) return -1;
+        return 0;
+    }
+
+    public static String resolvePlayerKey(IsoGameCharacter chr) {
+        if (chr instanceof IsoPlayer p) {
+            String u = p.getUsername();
+            if (u != null && !u.trim().isEmpty()) {
+                return u.trim();
+            }
+        }
+        return "__SP__";
+    }
+
+    public static String resolvePlayerDisplayName(IsoGameCharacter chr) {
+        String user = "";
+        String fallbackDisp = "";
+        if (chr instanceof IsoPlayer p) {
+            String u = p.getUsername();
+            if (u != null) user = u.trim();
+            String d = p.getDisplayName();
+            if (d != null) fallbackDisp = d.trim();
+        }
+        String charName = "";
+        if (chr != null && chr.getDescriptor() != null) {
+            String fn = chr.getDescriptor().getForename();
+            String sn = chr.getDescriptor().getSurname();
+            String combined = ((fn != null ? fn.trim() : "") + " " + (sn != null ? sn.trim() : "")).trim();
+            charName = combined;
+        }
+        if (charName.isEmpty()) {
+            charName = fallbackDisp;
+        }
+        if (!user.isEmpty() && !charName.isEmpty() && !user.equalsIgnoreCase(charName)) {
+            return user + " (" + charName + ")";
+        }
+        if (!user.isEmpty()) {
+            return user;
+        }
+        if (!charName.isEmpty()) {
+            return charName;
+        }
+        return "Survivor";
+    }
+
+    public static boolean isServerAdmin(IsoGameCharacter chr) {
+        if (chr instanceof IsoPlayer p) {
+            try {
+                return p.isAccessLevel("admin");
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    public static int readPlayerTraitState(IsoGameCharacter chr) {
+        if (chr == null) {
+            return 0;
+        }
+        try {
+            if (chr.hasTrait(CharacterTrait.ORGANIZED)) {
+                return 1;
+            }
+            if (chr.hasTrait(CharacterTrait.DISORGANIZED)) {
+                return -1;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
 
     public static final class NetworkSnapshot {
         public final int tx;
@@ -110,12 +205,14 @@ public final class NetworkVaultManager {
 
     private final Map<String, StorageVault> vaults = new LinkedHashMap<>();
     private final Map<String, NetworkSnapshot> snapshots = new LinkedHashMap<>();
+    private final Map<String, NetworkMembership> memberships = new LinkedHashMap<>();
     private boolean legacyClaimed = false;
     private boolean managerDirty = false;
 
     public synchronized void clear() {
         vaults.clear();
         snapshots.clear();
+        memberships.clear();
         legacyClaimed = false;
         managerDirty = false;
     }
@@ -158,6 +255,181 @@ public final class NetworkVaultManager {
         if (snapshots.remove(networkId) != null) {
             managerDirty = true;
         }
+        if (memberships.remove(networkId) != null) {
+            managerDirty = true;
+        }
+    }
+
+    public synchronized double getCapacityMultiplier(String networkId) {
+        if (networkId == null || networkId.isEmpty()) {
+            return 1.0;
+        }
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || m.members.isEmpty()) {
+            return 1.0;
+        }
+        double sum = 0.0;
+        for (MemberRecord rec : m.members.values()) {
+            if (rec.traitState > 0) {
+                sum += 0.30;
+            } else if (rec.traitState < 0) {
+                sum -= 0.30;
+            }
+        }
+        double mult = 1.0 + (sum / m.members.size());
+        if (mult < 0.50) mult = 0.50;
+        if (mult > 1.50) mult = 1.50;
+        return Math.round(mult * 10000.0) / 10000.0;
+    }
+
+    public synchronized int getMemberCount(String networkId) {
+        if (networkId == null || networkId.isEmpty()) return 0;
+        NetworkMembership m = memberships.get(networkId);
+        return (m != null) ? m.members.size() : 0;
+    }
+
+    public synchronized NetworkMembership getMembership(String networkId) {
+        if (networkId == null || networkId.isEmpty()) return null;
+        return memberships.get(networkId);
+    }
+
+    /**
+     * Claims an unclaimed network for {@code player} or refreshes {@code player}'s cached trait
+     * if already a member. Returns true when membership or trait state changed.
+     */
+    public synchronized boolean ensureOwnerOrSyncMember(String networkId, IsoGameCharacter player) {
+        if (networkId == null || networkId.isEmpty() || player == null) {
+            return false;
+        }
+        String key = resolvePlayerKey(player);
+        String disp = resolvePlayerDisplayName(player);
+        int trait = readPlayerTraitState(player);
+
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || m.members.isEmpty()) {
+            if (m == null) {
+                m = new NetworkMembership();
+                memberships.put(networkId, m);
+            }
+            m.adminUsername = key;
+            m.members.put(key, new MemberRecord(key, disp, trait));
+            managerDirty = true;
+            return true;
+        }
+        MemberRecord existing = m.members.get(key);
+        if (existing == null) {
+            return false;
+        }
+        boolean traitChanged = (existing.traitState != trait);
+        if (traitChanged || !existing.displayName.equals(disp)) {
+            existing.traitState = trait;
+            existing.displayName = disp;
+            managerDirty = true;
+        }
+        return traitChanged;
+    }
+
+    public synchronized List<String> syncPlayerAcrossAllNetworks(IsoGameCharacter player) {
+        List<String> changed = new ArrayList<>();
+        if (player == null) {
+            return changed;
+        }
+        String key = resolvePlayerKey(player);
+        String disp = resolvePlayerDisplayName(player);
+        int trait = readPlayerTraitState(player);
+        for (Map.Entry<String, NetworkMembership> e : memberships.entrySet()) {
+            MemberRecord rec = e.getValue().members.get(key);
+            if (rec != null) {
+                boolean traitChanged = (rec.traitState != trait);
+                if (traitChanged || !rec.displayName.equals(disp)) {
+                    rec.traitState = trait;
+                    rec.displayName = disp;
+                    managerDirty = true;
+                }
+                if (traitChanged) {
+                    changed.add(e.getKey());
+                }
+            }
+        }
+        return changed;
+    }
+
+    public synchronized boolean canPlayerOperate(String networkId, IsoGameCharacter player) {
+        if (SN2NetMode.isSinglePlayer() || isServerAdmin(player)) {
+            return true;
+        }
+        if (networkId == null || networkId.isEmpty() || player == null) {
+            return false;
+        }
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || m.members.isEmpty()) {
+            return true;
+        }
+        return m.members.containsKey(resolvePlayerKey(player));
+    }
+
+    public synchronized boolean isNetworkAdmin(String networkId, IsoGameCharacter player) {
+        if (SN2NetMode.isSinglePlayer() || isServerAdmin(player)) {
+            return true;
+        }
+        if (networkId == null || networkId.isEmpty() || player == null) {
+            return false;
+        }
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || m.members.isEmpty()) {
+            return true;
+        }
+        return m.adminUsername.equals(resolvePlayerKey(player));
+    }
+
+    public synchronized boolean addMember(String networkId, IsoGameCharacter player) {
+        if (networkId == null || networkId.isEmpty() || player == null) {
+            return false;
+        }
+        String key = resolvePlayerKey(player);
+        String disp = resolvePlayerDisplayName(player);
+        int trait = readPlayerTraitState(player);
+        NetworkMembership m = memberships.computeIfAbsent(networkId, k -> new NetworkMembership());
+        if (m.adminUsername.isEmpty()) {
+            m.adminUsername = key;
+        }
+        m.members.put(key, new MemberRecord(key, disp, trait));
+        managerDirty = true;
+        return true;
+    }
+
+    public synchronized String removeMember(String networkId, String username) {
+        if (networkId == null || networkId.isEmpty() || username == null || username.isEmpty()) {
+            return "INVALID";
+        }
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || !m.members.containsKey(username)) {
+            return "NOT_FOUND";
+        }
+        if (m.adminUsername.equals(username) && m.members.size() > 1) {
+            return "ADMIN_MUST_TRANSFER";
+        }
+        m.members.remove(username);
+        if (m.members.isEmpty()) {
+            memberships.remove(networkId);
+        }
+        managerDirty = true;
+        return "OK";
+    }
+
+    public synchronized String transferAdmin(String networkId, String newAdminUsername) {
+        if (networkId == null || networkId.isEmpty() || newAdminUsername == null || newAdminUsername.isEmpty()) {
+            return "INVALID";
+        }
+        NetworkMembership m = memberships.get(networkId);
+        if (m == null || !m.members.containsKey(newAdminUsername)) {
+            return "NOT_MEMBER";
+        }
+        if (!m.adminUsername.equals(newAdminUsername)) {
+            m.adminUsername = newAdminUsername;
+            managerDirty = true;
+        }
+        return "OK";
     }
 
     public synchronized void updateSnapshot(String networkId, NetworkTopology.TopologyInfo info) {
@@ -259,7 +531,7 @@ public final class NetworkVaultManager {
         try {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
                 out.writeInt(MAGIC);
-                out.writeInt(FORMAT_VERSION_V7);
+                out.writeInt(FORMAT_VERSION_V8);
                 out.writeInt(toWrite.size());
                 for (Map.Entry<String, StorageVault> e : toWrite) {
                     out.writeUTF(e.getKey());
@@ -289,6 +561,18 @@ public final class NetworkVaultManager {
                     out.writeDouble(s.backupBatteryCharge);
                     out.writeDouble(s.backupBatteryCapMult);
                     out.writeUTF(s.backupBatteryName);
+                }
+                out.writeInt(memberships.size());
+                for (Map.Entry<String, NetworkMembership> e : memberships.entrySet()) {
+                    NetworkMembership m = e.getValue();
+                    out.writeUTF(e.getKey());
+                    out.writeUTF(m.adminUsername != null ? m.adminUsername : "");
+                    out.writeInt(m.members.size());
+                    for (MemberRecord rec : m.members.values()) {
+                        out.writeUTF(rec.username);
+                        out.writeUTF(rec.displayName);
+                        out.writeInt(rec.traitState);
+                    }
                 }
                 out.flush();
             }
@@ -325,7 +609,7 @@ public final class NetworkVaultManager {
                 throw new IOException("Invalid StorageNetwork2 save header: 0x" + Integer.toHexString(magic));
             }
             int version = in.readInt();
-            if (version < FORMAT_VERSION_V1 || version > FORMAT_VERSION_V7) {
+            if (version < FORMAT_VERSION_V1 || version > FORMAT_VERSION_V8) {
                 throw new IOException("Unsupported StorageNetwork2 save version: " + version);
             }
 
@@ -378,6 +662,33 @@ public final class NetworkVaultManager {
                                 conflict, lastPowered, hadGen,
                                 batCharge, batMult, batName
                         ));
+                    }
+                }
+                if (version >= FORMAT_VERSION_V8) {
+                    int mCount = in.readInt();
+                    if (mCount < 0 || mCount > 100_000) {
+                        throw new IOException("Corrupt membership count in save: " + mCount);
+                    }
+                    for (int i = 0; i < mCount; i++) {
+                        String netId = in.readUTF();
+                        String adminUser = in.readUTF();
+                        int recCount = in.readInt();
+                        if (recCount < 0 || recCount > 10_000) {
+                            throw new IOException("Corrupt member record count in save: " + recCount);
+                        }
+                        NetworkMembership nm = new NetworkMembership();
+                        nm.adminUsername = adminUser;
+                        for (int j = 0; j < recCount; j++) {
+                            String u = in.readUTF();
+                            String d = in.readUTF();
+                            int tr = in.readInt();
+                            if (!u.isEmpty()) {
+                                nm.members.put(u, new MemberRecord(u, d, tr));
+                            }
+                        }
+                        if (!nm.members.isEmpty()) {
+                            memberships.put(netId, nm);
+                        }
                     }
                 }
             } else if (version == FORMAT_VERSION_V4) {

@@ -5,7 +5,9 @@ require "ISUI/ISComboBox"
 require "ISUI/ISPanel"
 require "ISUI/ISModalDialog"
 require "StorageNetwork2/SN2_UpgradeUI"
+require "StorageNetwork2/SN2_MembersUI"
 require "StorageNetwork2/SN2_PerfUI"
+require "StorageNetwork2/SN2_NetClient"
 require "StorageNetwork2/SN2_TransferAction"
 require "StorageNetwork2/SN2_CraftUI"
 
@@ -451,7 +453,7 @@ function SN2ItemListPanel:onMouseWheel(del)
 end
 
 local DIVIDER_W = 14
-local MIN_STORAGE_W = 460
+local MIN_STORAGE_W = 500
 local MIN_CRAFT_W = 480
 
 local SN2SplitHandle = ISPanel:derive("SN2SplitHandle")
@@ -788,6 +790,10 @@ function SN2TerminalWindow:createChildren()
     self.upgradeBtn:initialise()
     self:addChild(self.upgradeBtn)
 
+    self.membersBtn = ISButton:new(150, 440, 78, ctrlH, sn2Text("UI_SN2_MembersBtn"), self, SN2TerminalWindow.onOpenMembers)
+    self.membersBtn:initialise()
+    self:addChild(self.membersBtn)
+
     local isDebug = (isDebugEnabled and isDebugEnabled()) or (getCore and getCore():getDebug())
     if isDebug then
         self.perfBtn = ISButton:new(150, 440, 74, ctrlH, sn2Text("UI_SN2_PerfBtn"), self, SN2TerminalWindow.onOpenPerf)
@@ -927,6 +933,7 @@ function SN2TerminalWindow:ensureButtonWidthCache()
         prevW = math.max(60, measureW(sn2Text("UI_SN2_PrevPage")) + 18),
         nextW = math.max(60, measureW(sn2Text("UI_SN2_NextPage")) + 18),
         upgW = math.max(84, measureW(sn2Text("UI_SN2_NetworkStatusBtn")) + 20),
+        memW = math.max(72, measureW(sn2Text("UI_SN2_MembersBtn")) + 18),
         perfW = math.max(66, measureW(sn2Text("UI_SN2_PerfBtn")) + 18),
         refW = math.max(58, measureW(sn2Text("UI_SN2_Refresh")) + 18),
         delW = math.max(82, measureW(sn2Text("UI_SN2_DeleteSelected")) + 22),
@@ -1057,18 +1064,25 @@ function SN2TerminalWindow:layoutChildren(refreshIfPageChanged)
     self.upgradeBtn:setWidth(upgW)
     self.upgradeBtn:setHeight(ctrlH)
 
+    local memW = bw.memW
+    local memX = upgX - gap - memW
+    self.membersBtn:setX(memX)
+    self.membersBtn:setY(actionRow1Y)
+    self.membersBtn:setWidth(memW)
+    self.membersBtn:setHeight(ctrlH)
+
     local perfW = bw.perfW
     local refW = bw.refW
     local refX
     if self.perfBtn and self.perfBtn:getIsVisible() then
-        local perfX = upgX - gap - perfW
+        local perfX = memX - gap - perfW
         self.perfBtn:setX(perfX)
         self.perfBtn:setY(actionRow1Y)
         self.perfBtn:setWidth(perfW)
         self.perfBtn:setHeight(ctrlH)
         refX = perfX - gap - refW
     else
-        refX = upgX - gap - refW
+        refX = memX - gap - refW
     end
     self.refreshBtn:setX(refX)
     self.refreshBtn:setY(actionRow1Y)
@@ -1195,6 +1209,12 @@ function SN2TerminalWindow:onOpenUpgrades()
     SN2UpgradeWindow.openOrFocus(self.playerNum, self.terminalObj)
 end
 
+function SN2TerminalWindow:onOpenMembers()
+    if SN2MembersWindow and SN2MembersWindow.openOrFocus then
+        SN2MembersWindow.openOrFocus(self.playerNum, self.terminalObj, self.wirelessItem)
+    end
+end
+
 function SN2TerminalWindow:onOpenPerf()
     if SN2PerfWindow and SN2PerfWindow.openOrFocus then
         SN2PerfWindow.openOrFocus(self.playerNum)
@@ -1258,6 +1278,40 @@ function SN2TerminalWindow:checkTerminalGuard()
             end
         end
         if StorageNetwork2 then
+            if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+                local nowMs = getTimestampMs and getTimestampMs() or 0
+                if not self._lastMpInspectMs or (nowMs - self._lastMpInspectMs) >= 1500 then
+                    self._lastMpInspectMs = nowMs
+                    local args = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+                    SN2Net.request("inspect", args, function(st)
+                        if SN2TerminalWindow.instance ~= self or not self:getIsVisible() then return end
+                        if not st or not st.valid then
+                            player:Say(sn2Text("UI_SN2_WirelessNotFound"))
+                            self:close()
+                            return
+                        end
+                        if st.conflict then
+                            player:Say(sn2Text("UI_SN2_ClosedConflict"))
+                            self:close()
+                            return
+                        end
+                        if not st.powered then
+                            player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+                            self:close()
+                            return
+                        end
+                        if not st.hasWirelessStation then
+                            player:Say(sn2Text("UI_SN2_WirelessNoStation"))
+                            self:close()
+                            return
+                        end
+                        self.remoteUnloaded = (st.remoteUnloaded == true)
+                        self:updateTitleBar()
+                    end)
+                end
+                self:updateTitleBar()
+                return
+            end
             local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
             if not st or not st.valid then
                 player:Say(sn2Text("UI_SN2_WirelessNotFound"))
@@ -1291,25 +1345,54 @@ function SN2TerminalWindow:checkTerminalGuard()
         return
     end
     if StorageNetwork2 then
-        local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
-        if not st or not st.valid then
-            self:close()
-            return
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            local nowMs = getTimestampMs and getTimestampMs() or 0
+            if not self._lastMpInspectMs or (nowMs - self._lastMpInspectMs) >= 1500 then
+                self._lastMpInspectMs = nowMs
+                local args = SN2Net.buildTargetArgs(self.terminalObj, nil)
+                SN2Net.request("inspect", args, function(st)
+                    if SN2TerminalWindow.instance ~= self or not self:getIsVisible() then return end
+                    if not st or not st.valid then
+                        self:close()
+                        return
+                    end
+                    if st.conflict then
+                        player:Say(sn2Text("UI_SN2_ClosedConflict"))
+                        self:close()
+                        return
+                    end
+                    if not st.powered then
+                        player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+                        self:close()
+                        return
+                    end
+                    self.usingBackupBattery = (st.usingBackupBattery == true)
+                    self.backupBatteryCharge = st.backupBatteryCharge or 0
+                    self.backupBatteryName = st.backupBatteryName or ""
+                    self:updateTitleBar()
+                end)
+            end
+        else
+            local st = StorageNetwork2.inspectTerminalState(self.terminalObj)
+            if not st or not st.valid then
+                self:close()
+                return
+            end
+            if st.conflict then
+                player:Say(sn2Text("UI_SN2_ClosedConflict"))
+                self:close()
+                return
+            end
+            if not st.powered then
+                player:Say(sn2Text("UI_SN2_ClosedNoPower"))
+                self:close()
+                return
+            end
+            self.usingBackupBattery = (st.usingBackupBattery == true)
+            self.backupBatteryCharge = st.backupBatteryCharge or 0
+            self.backupBatteryName = st.backupBatteryName or ""
+            self:updateTitleBar()
         end
-        if st.conflict then
-            player:Say(sn2Text("UI_SN2_ClosedConflict"))
-            self:close()
-            return
-        end
-        if not st.powered then
-            player:Say(sn2Text("UI_SN2_ClosedNoPower"))
-            self:close()
-            return
-        end
-        self.usingBackupBattery = (st.usingBackupBattery == true)
-        self.backupBatteryCharge = st.backupBatteryCharge or 0
-        self.backupBatteryName = st.backupBatteryName or ""
-        self:updateTitleBar()
     elseif not SN2_SquareHasPower(sq) then
         player:Say(sn2Text("UI_SN2_ClosedNoPower"))
         self:close()
@@ -1390,6 +1473,55 @@ function SN2TerminalWindow:refreshData()
 
     local pageSize = self.pageSize or 14
     local sortMode = SORT_MODES[self.sortIndex].key
+
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local qGen = (self._queryGen or 0) + 1
+        self._queryGen = qGen
+        local args = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+        args.zone = self.activeZone
+        args.search = self.searchText or ""
+        args.category = self.categoryFilter or "ALL"
+        args.sort = sortMode
+        args.asc = self.ascending
+        args.offset = self.offset
+        args.limit = pageSize
+        SN2Net.request("query", args, function(res)
+            if SN2TerminalWindow.instance ~= self or not self:getIsVisible() or self._queryGen ~= qGen then
+                return
+            end
+            if not res or not res.valid then
+                if res and res.reason == "NOT_MEMBER" then
+                    local p = getSpecificPlayer(self.playerNum)
+                    if p then p:Say(sn2Text("UI_SN2_NotMember")) end
+                    self:close()
+                    return
+                end
+                if self.wirelessItem ~= nil or type(self.terminalObj) == "string" then
+                    local p = getSpecificPlayer(self.playerNum)
+                    if p then p:Say(sn2Text("UI_SN2_WirelessNotFound")) end
+                    self:close()
+                end
+                return
+            end
+            if res.conflict or not res.powered or ((self.wirelessItem ~= nil or type(self.terminalObj) == "string") and not res.hasWirelessStation) then
+                local p = getSpecificPlayer(self.playerNum)
+                if p then
+                    if res.conflict then
+                        p:Say(sn2Text("UI_SN2_ClosedConflict"))
+                    elseif not res.powered then
+                        p:Say(sn2Text("UI_SN2_ClosedNoPower"))
+                    else
+                        p:Say(sn2Text("UI_SN2_WirelessNoStation"))
+                    end
+                end
+                self:close()
+                return
+            end
+            self:applyQueryResponse(res, pageSize, sortMode, perfT0)
+        end)
+        return
+    end
+
     local res = StorageNetwork2.query(
         self.terminalObj,
         self.activeZone,
@@ -1408,6 +1540,10 @@ function SN2TerminalWindow:refreshData()
         return
     end
 
+    self:applyQueryResponse(res, pageSize, sortMode, perfT0)
+end
+
+function SN2TerminalWindow:applyQueryResponse(res, pageSize, sortMode, perfT0)
     self.totalMatched = math.floor(res.totalMatched or 0)
     self.totalTypes = math.floor(res.totalTypes or 0)
     self.totalItems = math.floor(res.totalItems or 0)
@@ -1433,6 +1569,10 @@ function SN2TerminalWindow:refreshData()
 
     if self.offset > 0 and self.offset >= self.totalMatched then
         self.offset = math.max(0, math.floor((self.totalMatched - 1) / pageSize) * pageSize)
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            self:refreshData()
+            return
+        end
         res = StorageNetwork2.query(
             self.terminalObj,
             self.activeZone,
@@ -1473,6 +1613,12 @@ function SN2TerminalWindow:refreshData()
     local curPage = math.min(totalPages, math.floor(self.offset / pageSize) + 1)
     self.cachedPageLine = sn2Text("UI_SN2_PageInfo", curPage, totalPages)
     local weightStr = string.format("%.2f / %.1f", self.currentWeight, self.maxWeight)
+    local capMult = tonumber(res.capacityMultiplier) or 1.0
+    if math.abs(capMult - 1.0) >= 0.005 then
+        local pct = math.floor((capMult - 1.0) * 100 + (capMult >= 1.0 and 0.5 or -0.5))
+        local sign = (pct > 0) and "+" or ""
+        weightStr = weightStr .. " (" .. sign .. tostring(pct) .. "%)"
+    end
     self.cachedStatsLine = sn2Text(
         "UI_SN2_StatsLine",
         self.totalItems,
@@ -1643,6 +1789,37 @@ function SN2TerminalWindow:onConfirmDeleteSelected(button, keys, targetZone)
     if not self.hasIncinerator or self.networkConflict then return end
 
     local zone = targetZone or self.activeZone
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local remaining = #keys
+        local totalDeleted = 0
+        local groupsDeleted = 0
+        local baseArgs = SN2Net.buildTargetArgs(self.terminalObj, self.wirelessItem)
+        for _, key in ipairs(keys) do
+            local reqArgs = {
+                tx = baseArgs.tx, ty = baseArgs.ty, tz = baseArgs.tz, netId = baseArgs.netId,
+                zone = zone, bucketKey = key, count = 99999999,
+            }
+            SN2Net.request("delete", reqArgs, function(res)
+                remaining = remaining - 1
+                if res then
+                    local d = math.floor(res.deleted or 0)
+                    if d > 0 then
+                        totalDeleted = totalDeleted + d
+                        groupsDeleted = groupsDeleted + 1
+                    end
+                    if SN2TerminalWindow.instance == self and zone == self.activeZone then
+                        self.selectedKeys[key] = nil
+                    end
+                end
+                if remaining <= 0 and SN2TerminalWindow.instance == self and self:getIsVisible() then
+                    self.statusMessage = sn2Text("UI_SN2_DeleteDone", groupsDeleted, totalDeleted, "0.00")
+                    self:refreshData()
+                end
+            end)
+        end
+        return
+    end
+
     local totalDeleted = 0
     local groupsDeleted = 0
     local totalMs = 0

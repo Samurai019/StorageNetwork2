@@ -248,11 +248,13 @@ public final class DeviceSpriteRegistry {
             return false;
         }
 
-        ensureCrateDepthFallback(mgr);
-        IsoSprite crateSpr = mgr.getSprite(SHEET_PREFIX + "4");
-        boolean hasDepth = crateSpr != null && crateSpr.depthTexture != null && !crateSpr.depthTexture.isEmpty();
-        if (!hasDepth) {
-            return false;
+        if (!SN2NetMode.isServer()) {
+            ensureCrateDepthFallback(mgr);
+            IsoSprite crateSpr = mgr.getSprite(SHEET_PREFIX + "4");
+            boolean hasDepth = crateSpr != null && crateSpr.depthTexture != null && !crateSpr.depthTexture.isEmpty();
+            if (!hasDepth) {
+                return false;
+            }
         }
 
         int[] solidSlots = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15 };
@@ -312,6 +314,9 @@ public final class DeviceSpriteRegistry {
         IsoSprite current = obj.getSprite();
         if (current == null || !baseName.equals(current.getName())) {
             obj.setSprite(baseSprite);
+            if (SN2NetMode.isServer()) {
+                obj.transmitUpdatedSpriteToClients();
+            }
             if (allowSquareRecalc) {
                 needsSquareRecalc = true;
             }
@@ -382,6 +387,9 @@ public final class DeviceSpriteRegistry {
         IsoSprite current = obj.getSprite();
         if (current == null || !baseName.equals(current.getName())) {
             obj.setSprite(baseSprite);
+            if (SN2NetMode.isServer()) {
+                obj.transmitUpdatedSpriteToClients();
+            }
             needsSquareRecalc = true;
         }
 
@@ -413,7 +421,7 @@ public final class DeviceSpriteRegistry {
             String ledName,
             String lightMode
     ) {
-        if (obj == null) return;
+        if (obj == null || SN2NetMode.isHeadlessServer()) return;
         String mode = (lightMode == null) ? LIGHT_OFF : lightMode;
         if (LIGHT_OFF.equals(mode)) {
             obj.setOverlaySprite((String) null, -1.0f, -1.0f, -1.0f, -1.0f, false);
@@ -508,7 +516,7 @@ public final class DeviceSpriteRegistry {
      * with identical ambient lighting to normal cables.
      */
     public static void syncDeviceFloorCableStub(IsoGridSquare sq, int stubMask, String lightMode) {
-        if (sq == null) return;
+        if (sq == null || SN2NetMode.isHeadlessServer()) return;
         IsoObject floor = sq.getFloor();
         if (floor == null) return;
         if (!verified && !ensureRegistered()) {

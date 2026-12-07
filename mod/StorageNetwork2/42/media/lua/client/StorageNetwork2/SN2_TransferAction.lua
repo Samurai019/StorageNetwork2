@@ -1,4 +1,5 @@
 require "TimedActions/ISBaseTimedAction"
+require "StorageNetwork2/SN2_NetClient"
 
 -- ============================================================================
 -- 0. Shared Sandbox Option Helpers
@@ -56,6 +57,14 @@ function SN2_PlayerHasItem(player, item)
     return c.isInCharacterInventory and c:isInCharacterInventory(player) or false
 end
 
+function SN2_IsDepositBlockedByEquip(player, item)
+    if not player or not item then return true end
+    if StorageNetwork2 and StorageNetwork2.isBlockedByEquipment then
+        return StorageNetwork2.isBlockedByEquipment(player, item) == true
+    end
+    return player:isEquipped(item) or player:isAttachedItem(item)
+end
+
 -- ============================================================================
 -- 1. Network Blue-Light Flicker Controller (Zero idle overhead)
 -- ============================================================================
@@ -71,6 +80,15 @@ local lastTransferUiMs = 0
 local lastTransferSoundMs = 0
 local lastTransferInvDirtyMs = 0
 local lastTransferLoopSoundMs = 0
+local lastOverweightSayMs = 0
+
+local function sayOverweightOverhead(character, weightStr)
+    if not character or not character.Say then return end
+    local now = getTimestampMs()
+    if (now - lastOverweightSayMs) < 1500 then return end
+    lastOverweightSayMs = now
+    character:Say(getText("UI_SN2_OverheadOverweight", tostring(weightStr or "")))
+end
 
 local function hasAnyActiveFlicker()
     for _, v in pairs(SN2TransferFlicker.activeTerminals) do
@@ -193,6 +211,20 @@ function SN2TransferFlicker.isActive(terminalObj)
     return false
 end
 
+local function notifyTransferPulse(terminalObj, active, zone, includeWireless)
+    if not (SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()) then return end
+    local targetArgs = SN2Net.buildTargetArgs(terminalObj)
+    if targetArgs.tx == nil or targetArgs.ty == nil or targetArgs.tz == nil then return end
+    SN2Net.notify("pulseLights", {
+        tx = targetArgs.tx,
+        ty = targetArgs.ty,
+        tz = targetArgs.tz,
+        active = active == true,
+        zone = tostring(zone or "NORMAL"),
+        includeWireless = includeWireless == true,
+    })
+end
+
 function SN2TransferFlicker.start(terminalObj, durationSec, zoneName, isWireless)
     if not terminalObj or not StorageNetwork2 then return end
     local now = getTimestampMs()
@@ -217,6 +249,7 @@ function SN2TransferFlicker.start(terminalObj, durationSec, zoneName, isWireless
     SN2TransferFlicker.timedTerminals[terminalObj] = entry
     ensureFlickerTickHooked()
     StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, entry.zone, entry.isWireless)
+    notifyTransferPulse(terminalObj, true, entry.zone, entry.isWireless)
 end
 
 function SN2TransferFlicker.resetAll()
@@ -240,6 +273,7 @@ function SN2TransferFlicker.acquire(terminalObj, zoneName, isWireless)
     ensureFlickerTickHooked()
     if prev == nil or prev.zone ~= z or prev.isWireless ~= w then
         StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, z, w)
+        notifyTransferPulse(terminalObj, true, z, w)
     end
 end
 
@@ -251,11 +285,13 @@ function SN2TransferFlicker.releaseAll(terminalObj)
         if StorageNetwork2 then
             StorageNetwork2.pulseNetworkTransferLights(terminalObj, true, timed.zone, timed.isWireless)
         end
+        notifyTransferPulse(terminalObj, true, timed.zone, timed.isWireless)
         return
     end
     if StorageNetwork2 then
         StorageNetwork2.pulseNetworkTransferLights(terminalObj, false, "", false)
     end
+    notifyTransferPulse(terminalObj, false, "", false)
     unhookFlickerTickIfIdle()
 end
 
@@ -383,7 +419,7 @@ function SN2DepositAction:isValid()
     end
     for _, it in ipairs(self.itemBatch) do
         local c = it and it:getContainer()
-        if c and c:contains(it) and not self.character:isEquipped(it) and not self.character:isAttachedItem(it) then
+        if c and c:contains(it) and not SN2_IsDepositBlockedByEquip(self.character, it) then
             return true
         end
     end
@@ -471,6 +507,139 @@ function SN2DepositAction:perform()
     self:clearBatchJobDelta()
     self:stopLoopingSound()
 
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local eligible = {}
+        for _, it in ipairs(self.itemBatch) do
+            if it and not SN2_IsDepositBlockedByEquip(self.character, it) then
+                local c = it:getContainer()
+                if c and c:contains(it) then
+                    table.insert(eligible, { item = it, cont = c })
+                end
+            end
+        end
+
+        if #eligible == 0 then
+            if not hasQueuedSN2Transfer(self.character, self.terminalObj, self) then
+                SN2TransferFlicker.releaseAll(self.terminalObj)
+            end
+            ISBaseTimedAction.perform(self)
+            if perfT0 then SN2Perf.record("transferPerform", getTimestampMs() - perfT0) end
+            return
+        end
+
+        local character = self.character
+        local terminalObj = self.terminalObj
+        local wirelessItem = self.wirelessItem
+        local zoneName = self.zoneName
+        local remaining = #eligible
+        local deposited = 0
+        local rejectedOverweight = 0
+        local lockedReason = nil
+        local batteryEmpty = false
+        local lastWeightStr = ""
+        local baseTarget = SN2Net.buildTargetArgs(terminalObj, wirelessItem)
+
+        for _, entry in ipairs(eligible) do
+            local args = {
+                tx = baseTarget.tx,
+                ty = baseTarget.ty,
+                tz = baseTarget.tz,
+                netId = baseTarget.netId,
+                wirelessItemId = baseTarget.wirelessItemId,
+                zone = zoneName,
+                itemId = entry.item:getID(),
+            }
+            local desc = SN2Net.findContainerDescriptor(entry.cont, character)
+            args.contX = desc.contX
+            args.contY = desc.contY
+            args.contZ = desc.contZ
+            args.contObjIdx = desc.contObjIdx
+            args.contIdx = desc.contIdx
+
+            SN2Net.request("deposit", args, function(res)
+                if res and res.ok then
+                    deposited = deposited + 1
+                    if character and character.isHandItem and character:isHandItem(entry.item) then
+                        character:removeFromHands(entry.item)
+                    end
+                elseif res then
+                    if res.reason == "WIRELESS_BATTERY_EMPTY" then
+                        batteryEmpty = true
+                    elseif res.reason == "ZONE_LOCKED" or res.reason == "NO_CRATES"
+                        or res.reason == "CONFLICT" or res.reason == "NO_POWER"
+                        or res.reason == "SAFEHOUSE_DENIED" or res.reason == "NOT_MEMBER" then
+                        lockedReason = lockedReason or res.reason
+                    elseif res.reason == "OVERWEIGHT" then
+                        rejectedOverweight = rejectedOverweight + 1
+                        lastWeightStr = string.format("%.2f / %.1f", res.currentWeight or 0, res.maxWeight or 0)
+                    end
+                end
+
+                remaining = remaining - 1
+                if remaining > 0 then return end
+
+                if lockedReason or rejectedOverweight > 0 or batteryEmpty then
+                    cancelPendingSN2Actions(character, terminalObj, self)
+                end
+                if rejectedOverweight > 0 then
+                    sayOverweightOverhead(character, lastWeightStr)
+                end
+
+                local now = getTimestampMs()
+                local stillQueued = hasQueuedSN2Transfer(character, terminalObj, self)
+
+                if deposited > 0 then
+                    if not isServer() and (not stillQueued or (now - lastTransferSoundMs >= 120)) then
+                        character:getEmitter():playSound("PutItemInBag")
+                        lastTransferSoundMs = now
+                    end
+                    if not stillQueued or (now - lastTransferInvDirtyMs >= 180) then
+                        ISInventoryPage.renderDirty = true
+                        if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+                            SN2CraftWindow.markInstanceDirty()
+                        end
+                        lastTransferInvDirtyMs = now
+                    end
+                end
+
+                local win = SN2TerminalWindow.instance
+                if win and win:getIsVisible() and win.terminalObj == terminalObj then
+                    if batteryEmpty then
+                        win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty")
+                    elseif lockedReason == "ZONE_LOCKED" then
+                        win.statusMessage = getText("UI_SN2_DepositFridgeLocked")
+                    elseif lockedReason == "NO_CRATES" then
+                        win.statusMessage = getText("UI_SN2_DepositNoCrates")
+                    elseif lockedReason == "CONFLICT" then
+                        win.statusMessage = getText("UI_SN2_NetworkConflictBanner")
+                    elseif lockedReason == "SAFEHOUSE_DENIED" then
+                        win.statusMessage = getText("UI_SN2_SafehouseDenied")
+                    elseif lockedReason == "NOT_MEMBER" then
+                        win.statusMessage = getText("UI_SN2_NotMember")
+                    elseif rejectedOverweight > 0 then
+                        win.statusMessage = getText("UI_SN2_DepositOverweight", tostring(deposited), tostring(rejectedOverweight), lastWeightStr)
+                    elseif deposited > 0 then
+                        win.statusMessage = getText("UI_SN2_DepositDone", tostring(deposited))
+                    end
+                    if not stillQueued or (now - lastTransferUiMs >= 180) then
+                        win:refreshData()
+                        lastTransferUiMs = now
+                    end
+                end
+
+                if not stillQueued then
+                    SN2TransferFlicker.releaseAll(terminalObj)
+                end
+            end)
+        end
+
+        ISBaseTimedAction.perform(self)
+        if perfT0 then
+            SN2Perf.record("transferPerform", getTimestampMs() - perfT0)
+        end
+        return
+    end
+
     local deposited = 0
     local depositedWeight = 0.0
     local rejectedOverweight = 0
@@ -478,7 +647,7 @@ function SN2DepositAction:perform()
     local lastWeightStr = ""
 
     for _, it in ipairs(self.itemBatch) do
-        if it and not self.character:isEquipped(it) and not self.character:isAttachedItem(it) then
+        if it and not SN2_IsDepositBlockedByEquip(self.character, it) then
             local c = it:getContainer()
             if c and c:contains(it) then
                 local res = StorageNetwork2.depositItem(self.terminalObj, self.character, c, it, self.zoneName)
@@ -514,6 +683,9 @@ function SN2DepositAction:perform()
 
     if lockedReason or rejectedOverweight > 0 or batteryEmpty or termBatteryEmpty then
         cancelPendingSN2Actions(self.character, self.terminalObj, self)
+    end
+    if rejectedOverweight > 0 then
+        sayOverweightOverhead(self.character, lastWeightStr)
     end
 
     local now = getTimestampMs()
@@ -664,6 +836,78 @@ end
 function SN2WithdrawAction:perform()
     local perfT0 = (SN2Perf and SN2Perf.enabled) and getTimestampMs() or nil
     self:stopLoopingSound()
+
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local character = self.character
+        local terminalObj = self.terminalObj
+        local bucketKey = self.bucketKey
+        local args = SN2Net.buildTargetArgs(terminalObj, self.wirelessItem)
+        args.zone = self.zoneName
+        args.bucketKey = bucketKey
+        args.count = self.batchCount
+        local reqT0 = getTimestampMs()
+
+        SN2Net.request("withdraw", args, function(res)
+            local w = res and math.floor(res.withdrawn or 0) or 0
+            local rem = res and math.floor(res.remaining or 0) or 0
+            local ms = (res and res.elapsedMs) or (getTimestampMs() - reqT0)
+            local blocked = res and res.blockedReason or nil
+            local batteryEmpty = (blocked == "WIRELESS_BATTERY_EMPTY")
+
+            if batteryEmpty or blocked == "NO_POWER" or blocked == "CONFLICT" or blocked == "SAFEHOUSE_DENIED" or blocked == "NOT_MEMBER" then
+                cancelPendingSN2Actions(character, terminalObj, self)
+            end
+
+            local now = getTimestampMs()
+            local stillQueued = hasQueuedSN2Transfer(character, terminalObj, self)
+
+            if w > 0 then
+                if not isServer() and (not stillQueued or (now - lastTransferSoundMs >= 120)) then
+                    character:getEmitter():playSound("PutItemInBag")
+                    lastTransferSoundMs = now
+                end
+                if not stillQueued or (now - lastTransferInvDirtyMs >= 180) then
+                    ISInventoryPage.renderDirty = true
+                    if SN2CraftWindow and SN2CraftWindow.markInstanceDirty then
+                        SN2CraftWindow.markInstanceDirty()
+                    end
+                    lastTransferInvDirtyMs = now
+                end
+            end
+
+            local win = SN2TerminalWindow.instance
+            if win and win:getIsVisible() and win.terminalObj == terminalObj then
+                if res and rem <= 0 then
+                    win.selectedKeys[bucketKey] = nil
+                end
+                if batteryEmpty then
+                    win.statusMessage = getText("UI_SN2_WirelessBatteryEmpty")
+                elseif blocked == "CONFLICT" then
+                    win.statusMessage = getText("UI_SN2_NetworkConflictBanner")
+                elseif blocked == "SAFEHOUSE_DENIED" then
+                    win.statusMessage = getText("UI_SN2_SafehouseDenied")
+                elseif blocked == "NOT_MEMBER" then
+                    win.statusMessage = getText("UI_SN2_NotMember")
+                elseif w > 0 then
+                    win.statusMessage = getText("UI_SN2_WithdrawDone", tostring(w), tostring(rem), string.format("%.2f", ms))
+                end
+                if not stillQueued or (now - lastTransferUiMs >= 180) then
+                    win:refreshData()
+                    lastTransferUiMs = now
+                end
+            end
+
+            if not stillQueued then
+                SN2TransferFlicker.releaseAll(terminalObj)
+            end
+        end)
+
+        ISBaseTimedAction.perform(self)
+        if perfT0 then
+            SN2Perf.record("transferPerform", getTimestampMs() - perfT0)
+        end
+        return
+    end
 
     local inv = self.character:getInventory()
     local res = StorageNetwork2.withdraw(self.terminalObj, self.zoneName, self.bucketKey, self.batchCount, inv)
@@ -820,7 +1064,7 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName, wirelessItem)
     local rejected = 0
 
     for _, it in ipairs(itemList) do
-        if it and it ~= wirelessItem and not player:isEquipped(it) and not player:isAttachedItem(it) then
+        if it and it ~= wirelessItem and not SN2_IsDepositBlockedByEquip(player, it) then
             local c = it:getContainer()
             if c and c:contains(it) then
                 local chk = StorageNetwork2.canDepositItem(terminalObj, zone, it)
@@ -862,6 +1106,9 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName, wirelessItem)
     end
     flushLightBatch()
 
+    if rejected > 0 then
+        sayOverweightOverhead(player, string.format("%.2f / %.1f", curW, maxW))
+    end
     if win and win:getIsVisible() then
         if actionsQueued > 0 then
             win.statusMessage = getText("UI_SN2_TransferQueuedDeposit", tostring(actionsQueued))
