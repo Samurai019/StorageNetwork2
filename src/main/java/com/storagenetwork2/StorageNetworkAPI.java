@@ -1845,7 +1845,7 @@ public class StorageNetworkAPI {
         }
         String target = username.trim();
         try {
-            ArrayList<IsoPlayer> players = GameServer.getPlayers();
+            List<IsoPlayer> players = GameServer.getPlayers();
             if (players != null) {
                 for (IsoPlayer p : players) {
                     if (p != null && target.equals(NetworkVaultManager.resolvePlayerKey(p))) {
@@ -1992,7 +1992,7 @@ public class StorageNetworkAPI {
         int cIdx = 1;
         if (SN2NetMode.isServer()) {
             try {
-                ArrayList<IsoPlayer> players = GameServer.getPlayers();
+                List<IsoPlayer> players = GameServer.getPlayers();
                 if (players != null) {
                     for (IsoPlayer p : players) {
                         if (p == null) continue;
