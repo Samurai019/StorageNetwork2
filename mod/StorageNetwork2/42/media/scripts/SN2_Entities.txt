@@ -311,6 +311,7 @@ module Base
         {
             isProp = true,
             OnIsValid = SN2BuildCallbacks.cableOnIsValid,
+            OnCreate = SN2BuildCallbacks.onCreate,
             face SINGLE
             {
                 layer

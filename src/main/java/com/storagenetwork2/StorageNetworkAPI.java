@@ -1780,6 +1780,7 @@ public class StorageNetworkAPI {
         IsoObject termObj = serverFindTerminalAt(tx, ty, tz);
         if (player == null || termObj == null || termObj.getSquare() == null || player.getInventory() == null) {
             res.rawset("ok", false);
+            res.rawset("reason", termObj == null ? "TERM_NOT_FOUND" : "INVALID_PLAYER");
             return res;
         }
         if (!SN2NetMode.canPlayerAccessSquare(player, termObj.getSquare())) {
@@ -1799,7 +1800,25 @@ public class StorageNetworkAPI {
         }
         InventoryItem wItem = player.getInventory().getItemWithIDRecursiv(wirelessItemId);
         if (wItem == null) {
+            ArrayList<InventoryItem> allWireless = player.getInventory().getAllTypeRecurse("StorageNetwork2.SmartWirelessTerminal");
+            if (allWireless != null && !allWireless.isEmpty()) {
+                for (InventoryItem cand : allWireless) {
+                    if (cand == null) continue;
+                    KahluaTable cmd = cand.getModData();
+                    Object existingNet = (cmd != null) ? cmd.rawget("sn2NetworkId") : null;
+                    if (existingNet == null || existingNet.toString().isEmpty()) {
+                        wItem = cand;
+                        break;
+                    }
+                }
+                if (wItem == null) {
+                    wItem = allWireless.get(0);
+                }
+            }
+        }
+        if (wItem == null) {
             res.rawset("ok", false);
+            res.rawset("reason", "ITEM_NOT_FOUND");
             return res;
         }
         KahluaTable out = bindWirelessTerminal(termObj, wItem);

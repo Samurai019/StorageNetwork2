@@ -13,7 +13,7 @@
     "Sandbox_SN2_MaxWorkbenches": "智能工作台有效数量上限",
     "Sandbox_SN2_MaxWorkbenches_tooltip": "同一套存储网络中最多允许几台智能工作台叠加制作效率（默认 1 台）。",
     "Sandbox_SN2_WorkbenchEfficiencyPercent": "单台智能工作台效率加成百分比",
-    "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "每台智能工作台提供的效率数值（默认 50）。辅助制造模式下在玩家 100% 基础上叠加，托管制造模式下仅累加工作台自身效率。",
+    "Sandbox_SN2_WorkbenchEfficiencyPercent_tooltip": "每台智能工作台提供的效率数值（默认 50）。辅助制造模式下在玩家 100%% 基础上叠加，托管制造模式下仅累加工作台自身效率。",
     "Sandbox_SN2_DelegatedGrantXp": "托管制造允许获得经验",
     "Sandbox_SN2_DelegatedGrantXp_tooltip": "默认关闭：托管制造模式下工作台独立后台生产不会给玩家加技能经验；开启后，托管制造完成时也会照常获得经验。",
     "Sandbox_SN2_EnableWirelessTerminal": "启用智能无线基站与个人无线终端",

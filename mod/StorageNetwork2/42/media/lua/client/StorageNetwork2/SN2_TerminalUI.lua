@@ -1601,11 +1601,28 @@ function SN2TerminalWindow:applyQueryResponse(res, pageSize, sortMode, perfT0)
     end
 
     self.currentItems = {}
+    local isMP = SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()
     if res.items then
         local idx = 1
         while res.items[idx] ~= nil do
             local row = res.items[idx]
-            local fullName = tostring(row.name or row.fullType)
+            local baseName = tostring(row.name or row.fullType)
+            if isMP and row.fullType and row.fullType ~= "" then
+                local locName = nil
+                if getItemNameFromFullType then
+                    locName = getItemNameFromFullType(row.fullType)
+                end
+                if (not locName or locName == "" or locName == row.fullType) and ScriptManager and ScriptManager.instance then
+                    local si = ScriptManager.instance:FindItem(row.fullType)
+                    if si and si.getDisplayName then
+                        locName = si:getDisplayName()
+                    end
+                end
+                if locName and locName ~= "" and locName ~= row.fullType then
+                    baseName = locName
+                end
+            end
+            local fullName = baseName
             if row.detail and row.detail ~= "" then
                 fullName = fullName .. " " .. tostring(row.detail)
             end

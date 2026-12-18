@@ -37,6 +37,9 @@ require "Hotbar/ISHotbar"
 local OPEN_MAX_DIST = 3.5
 local DIR_ORDER = { "s", "e", "n", "w" }
 local trackedTerminals = {}
+function SN2_TrackTerminal(obj)
+    if obj then trackedTerminals[obj] = true end
+end
 local sn2DiscoRunning = false
 
 local DEVICE_META = {
@@ -358,6 +361,16 @@ local function placeDeviceAtSquare(player, square, deviceType)
     local meta = DEVICE_META[deviceType]
     if not meta then return end
 
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.notify("debugPlace", {
+            x = square:getX(),
+            y = square:getY(),
+            z = square:getZ(),
+            deviceType = deviceType,
+        })
+        return
+    end
+
     local crateYOffset = 0
     if meta.solid then
         if deviceType == "CRATE" then
@@ -460,6 +473,22 @@ local function removeDeviceObject(player, devObj)
     local t = getSN2DeviceType(devObj)
     local md = devObj:getModData()
 
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local sq = devObj:getSquare()
+        if sq then
+            if t == "TERMINAL" and SN2TerminalWindow.instance and SN2TerminalWindow.instance.terminalObj == devObj then
+                SN2TerminalWindow.instance:close()
+            end
+            SN2Net.notify("debugRemove", {
+                x = sq:getX(),
+                y = sq:getY(),
+                z = sq:getZ(),
+                deviceType = t,
+            })
+        end
+        return
+    end
+
     if t == "WORKBENCH" then
         if SN2WorkbenchJobManager and SN2WorkbenchJobManager.stopAll then
             SN2WorkbenchJobManager.stopAll()
@@ -542,6 +571,11 @@ local function spawnTestItemsToPlayer(player)
     if not player then return end
     if StorageNetwork2 then
         StorageNetwork2.ensureSpritesRegistered()
+    end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        SN2Net.notify("debugSpawnItems", {})
+        player:Say(getText("UI_SN2_SpawnItemsDone"))
+        return
     end
     local inv = player:getInventory()
     if not inv then return end
@@ -781,79 +815,9 @@ if ISMoveableSpriteProps and not SN2_MoveablesHooked then
     end
 end
 
--- ============================================================================
--- Native B42 Build Menu Callbacks (ISBuildIsoEntity OnIsValid / OnCreate)
--- ============================================================================
-SN2BuildCallbacks = SN2BuildCallbacks or {}
-
-function SN2BuildCallbacks.solidOnIsValid(params)
-    if not params or not params.square or not params.square:getFloor() then
-        return false
-    end
-    if findSolidDeviceOnSquare(params.square) ~= nil then
-        return false
-    end
-    return true
-end
-
-function SN2BuildCallbacks.crateOnIsValid(params)
-    if not params or not params.square or not params.square:getFloor() then
-        return false
-    end
-    local crateCount, hasOtherSolid = countCratesAndCheckOthersOnSquare(params.square)
-    return (not hasOtherSolid) and (crateCount < 3)
-end
-
-function SN2BuildCallbacks.cableOnIsValid(params)
-    if not params or not params.square or not params.square:getFloor() then
-        return false
-    end
-    return findCableOnSquare(params.square) == nil
-end
-
-function SN2BuildCallbacks.wirelessStationOnIsValid(params)
-    if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
-        return false
-    end
-    return SN2BuildCallbacks.solidOnIsValid(params)
-end
-
-function SN2BuildCallbacks.wirelessCraftOnTest(item, character)
-    if SN2_IsWirelessEnabled and not SN2_IsWirelessEnabled() then
-        return false
-    end
-    return true
-end
-
-function SN2BuildCallbacks.onCreate(params)
-    local obj = params and params.thumpable
-    if not obj then return nil end
-
-    local spr = obj.getSprite and obj:getSprite()
-    local sprName = spr and spr.getName and spr:getName()
-    local devType, devDir, devHalf = parseSpriteMeta(sprName)
-    if not devDir and params.facing then
-        local f = string.lower(tostring(params.facing))
-        if f == "s" or f == "e" or f == "n" or f == "w" then
-            devDir = f
-        else
-            devDir = "s"
-        end
-    end
-
-    if devType and DEVICE_META[devType] then
-        obj:setName(DEVICE_META[devType].displayName)
-        initSN2ObjectMetadata(obj, devType, devDir or "s", devHalf)
-        if devType == "TERMINAL" then
-            notifyTerminalClaimed(obj, getPlayer and getPlayer() or nil)
-        end
-        local sq = obj:getSquare()
-        if sq and StorageNetwork2 then
-            notifyRefreshAtSquare(sq)
-        end
-    end
-    return nil
-end
+-- Native B42 Build Menu Callbacks (SN2BuildCallbacks) live in:
+-- media/lua/shared/StorageNetwork2/SN2_BuildCallbacks.lua
+-- so both client and dedicated server execute the same validation & OnCreate.
 
 -- ============================================================================
 -- Lifecycle & Context Menu Hooks
@@ -864,12 +828,58 @@ local function ensureSpritesEarly()
     end
 end
 
+local pendingMpRefresh = {}
+local pendingMpRefreshDueMs = 0
+local pendingMpRefreshTickHooked = false
+local onSN2PendingMpRefreshTick
+
+local function scheduleMpRefreshSquare(square, delayMs)
+    if not square then return end
+    local x, y, z = square:getX(), square:getY(), square:getZ()
+    local key = tostring(x) .. "," .. tostring(y) .. "," .. tostring(z)
+    pendingMpRefresh[key] = { x = x, y = y, z = z }
+    local now = getTimestampMs and getTimestampMs() or 0
+    local targetDue = now + (delayMs or 350)
+    if targetDue > pendingMpRefreshDueMs then
+        pendingMpRefreshDueMs = targetDue
+    end
+    if not pendingMpRefreshTickHooked and Events.OnTick then
+        pendingMpRefreshTickHooked = true
+        Events.OnTick.Add(onSN2PendingMpRefreshTick)
+    end
+end
+
+onSN2PendingMpRefreshTick = function()
+    local now = getTimestampMs and getTimestampMs() or 0
+    if now < pendingMpRefreshDueMs then
+        return
+    end
+    local p = (getSpecificPlayer and getSpecificPlayer(0)) or (getPlayer and getPlayer())
+    if not p then
+        pendingMpRefreshDueMs = now + 300
+        return
+    end
+    local batch = pendingMpRefresh
+    pendingMpRefresh = {}
+    if pendingMpRefreshTickHooked and Events.OnTick then
+        Events.OnTick.Remove(onSN2PendingMpRefreshTick)
+        pendingMpRefreshTickHooked = false
+    end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        -- Deduplicate by nearby cluster (at most one refreshNet per terminal / square)
+        for _, pos in pairs(batch) do
+            SN2Net.notify("refreshNet", { x = pos.x, y = pos.y, z = pos.z })
+        end
+    end
+end
+
 local function onSN2LoadGridsquare(square)
     if not square or not StorageNetwork2 then return end
     StorageNetwork2.ensureSpritesRegistered()
     local objs = square:getObjects()
     if not objs then return end
     local foundAny = false
+    local foundTerminal = false
     for i = 0, objs:size() - 1 do
         local obj = objs:get(i)
         local t = getSN2DeviceType(obj)
@@ -879,6 +889,7 @@ local function onSN2LoadGridsquare(square)
             local _, d, h = parseSpriteMeta(spr and spr:getName())
             initSN2ObjectMetadata(obj, t, d, h)
             if t == "TERMINAL" then
+                foundTerminal = true
                 if not (SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()) then
                     StorageNetwork2.migrateLegacyTerminalIfNeeded(obj)
                 end
@@ -887,7 +898,13 @@ local function onSN2LoadGridsquare(square)
         end
     end
     if foundAny then
-        notifyRefreshAtSquare(square)
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            if foundTerminal or next(pendingMpRefresh) == nil then
+                scheduleMpRefreshSquare(square, 400)
+            end
+        else
+            notifyRefreshAtSquare(square)
+        end
     end
 end
 
@@ -982,6 +999,22 @@ end
 local function onSN2CreatePlayer(playerIndex, player)
     if player then
         syncTraitsForPlayer(player)
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            for termObj, _ in pairs(trackedTerminals) do
+                local sq = termObj and termObj.getSquare and termObj:getSquare()
+                if sq then
+                    scheduleMpRefreshSquare(sq, 600)
+                end
+            end
+            if next(pendingMpRefresh) ~= nil then
+                local now = getTimestampMs and getTimestampMs() or 0
+                pendingMpRefreshDueMs = math.max(pendingMpRefreshDueMs, now + 600)
+                if not pendingMpRefreshTickHooked and Events.OnTick then
+                    pendingMpRefreshTickHooked = true
+                    Events.OnTick.Add(onSN2PendingMpRefreshTick)
+                end
+            end
+        end
     end
 end
 
@@ -1101,6 +1134,15 @@ local function bindWirelessItemToTerminal(player, terminalObj, wItem)
     end
     local function handleBindRes(res)
         if res and res.ok then
+            local wMd = wItem:getModData()
+            if wMd then
+                if res.networkId and res.networkId ~= "" then
+                    wMd.sn2NetworkId = tostring(res.networkId)
+                end
+                wMd.sn2BoundX = math.floor(res.x or tSq:getX())
+                wMd.sn2BoundY = math.floor(res.y or tSq:getY())
+                wMd.sn2BoundZ = math.floor(res.z or tSq:getZ())
+            end
             local msg = getText("UI_SN2_WirelessBoundSuccess",
                 tostring(math.floor(res.x or tSq:getX())),
                 tostring(math.floor(res.y or tSq:getY())),
@@ -1113,6 +1155,8 @@ local function bindWirelessItemToTerminal(player, terminalObj, wItem)
             player:Say(getText("UI_SN2_SafehouseDenied"))
         elseif res and res.reason == "NOT_MEMBER" then
             player:Say(getText("UI_SN2_NotMember"))
+        else
+            player:Say(getText("UI_SN2_ErrActionFailed", tostring((res and res.reason) or "UNKNOWN")))
         end
     end
 

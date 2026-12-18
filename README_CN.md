@@ -8,7 +8,7 @@
 
 一款面向 **《僵尸毁灭工程》Build 42+** 的高性能 **AE2 风格（应用能源2）虚拟物品存储网络** 模组，基于 [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) Java Agent 框架驱动。
 
-- **当前版本**：`v1.0.0`
+- **当前版本**：`v1.0.1`
 - **适用版本**：Project Zomboid **Build 42+**
 - **前置需求**：[ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy)（`>= 2.0.0`）
 - **Steam 创意工坊**：[StorageNetwork2 (Workshop ID: 3852323924)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852323924)（`Mod ID: StorageNetwork2`）
@@ -86,6 +86,7 @@
 
 ## 版本演进摘要
 
+- **`v1.0.1`** — 适配 **Build 42.23**（修复 `GameServer.getPlayers()` 返回类型变更），修复多人服务器建造设备失败、物品无法取出、个人无线终端无法绑定、右键调试菜单放置/拆除/刷物品不同步、进服与建造后灯效不自动刷新、英文独立服下物品与合成配方显示英文、托管制造「停止队列」锁死及模式按钮锁定样式、手工合成误触发灯效闪烁，以及成员界面与沙盒翻译 `%` 未转义刷屏警告。
 - **`v1.0.0`** — 新增全 UI 窗口尺寸/位置/状态持久化记忆（`SN2_UIState.lua`）、写实风智能冷藏柜重绘（`SN2_Devices.pack`）、修复智能板条箱按原版桌面高度堆叠对齐、加入 `-debug` 舞厅模式彩蛋与工坊海报 `poster.png`。
 - **`v0.8.0–v0.9.x`** — 加入多人联机支持（服务端权威同步）、网络成员邀请与权限管理、团队特质平均容量加成、2×1 智能工作台多格贴图对齐。
 - **`v0.7.0`** — 新增智能无线基站、智能个人无线终端（支持跨未加载区块远程存取）、终端备用电池应急供电、左键屏幕空间精确拾取打开。

@@ -578,6 +578,21 @@ function SN2WorkbenchJobManager.onServerJobStatus(status)
     else
         if netKey then SN2WorkbenchJobManager.mpJobs[netKey] = nil end
         if posKey then SN2WorkbenchJobManager.mpJobs[posKey] = nil end
+        -- Sweep any residual alias keys (e.g. posKey when stop packet only had networkId)
+        local targetNet = (status.networkId and status.networkId ~= "") and tostring(status.networkId) or nil
+        local toDel = {}
+        for k, entry in pairs(SN2WorkbenchJobManager.mpJobs) do
+            if entry then
+                if (targetNet and entry.networkId == targetNet)
+                        or (status.tx ~= nil and status.ty ~= nil and status.tz ~= nil
+                            and entry.tx == status.tx and entry.ty == status.ty and entry.tz == status.tz) then
+                    table.insert(toDel, k)
+                end
+            end
+        end
+        for _, k in ipairs(toDel) do
+            SN2WorkbenchJobManager.mpJobs[k] = nil
+        end
     end
 
     local inst = SN2CraftWindow and SN2CraftWindow.instance
@@ -1036,14 +1051,6 @@ function SN2MPHandcraftAction:start()
     end
     self:setActionAnim(anim)
     self:setOverrideHandModels(nil, nil)
-    if SN2TransferFlicker and SN2TransferFlicker.start and self.session.terminalObj then
-        SN2TransferFlicker.start(
-            self.session.terminalObj,
-            math.max(1.2, self.maxTime / 30.0),
-            "BOTH",
-            self.session.wirelessItem ~= nil
-        )
-    end
 end
 
 function SN2MPHandcraftAction:stop()
@@ -2192,8 +2199,18 @@ function SN2CraftWindow:applyCraftQueryResponse(res, preserveSelection)
 
     self.recipeList:clear()
     local restoreIndex = 1
+    local isMP = SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()
     if res and res.recipes then
         for idx, row in ipairs(res.recipes) do
+            if isMP and row.recipeName and row.recipeName ~= "" and ScriptManager and ScriptManager.instance then
+                local rObj = ScriptManager.instance:getCraftRecipe(row.recipeName)
+                if rObj and rObj.getTranslationName then
+                    local loc = rObj:getTranslationName()
+                    if loc and loc ~= "" then
+                        row.displayName = loc
+                    end
+                end
+            end
             self.recipeList:addItem(row.displayName or row.recipeName, row)
             if prevKey and row.recipeName == prevKey then
                 restoreIndex = idx
@@ -2259,6 +2276,59 @@ function SN2CraftWindow:refreshDetail()
 end
 
 function SN2CraftWindow:applyCraftDetailResponse(detail)
+    if detail and detail.found and SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        local function locItem(ft, fallback)
+            if ft and ft ~= "" then
+                if getItemNameFromFullType then
+                    local n = getItemNameFromFullType(ft)
+                    if n and n ~= "" and n ~= ft then return n end
+                end
+                if ScriptManager and ScriptManager.instance then
+                    local si = ScriptManager.instance:FindItem(ft)
+                    if si and si.getDisplayName then
+                        local n = si:getDisplayName()
+                        if n and n ~= "" then return n end
+                    end
+                end
+            end
+            return fallback
+        end
+        if detail.recipeName and detail.recipeName ~= "" and ScriptManager and ScriptManager.instance then
+            local rObj = ScriptManager.instance:getCraftRecipe(detail.recipeName)
+            if rObj and rObj.getTranslationName then
+                local loc = rObj:getTranslationName()
+                if loc and loc ~= "" then detail.displayName = loc end
+            end
+        end
+        if detail.outputs then
+            for _, out in ipairs(detail.outputs) do
+                if out and out.fullType then
+                    out.displayName = locItem(out.fullType, out.displayName)
+                end
+            end
+        end
+        if detail.inputs then
+            for _, inp in ipairs(detail.inputs) do
+                if inp then
+                    if inp.selectedFullType then
+                        inp.selectedDisplayName = locItem(inp.selectedFullType, inp.selectedDisplayName)
+                    end
+                    if inp.candidates then
+                        for _, cand in ipairs(inp.candidates) do
+                            if cand and cand.fullType then
+                                cand.displayName = locItem(cand.fullType, cand.displayName)
+                            end
+                        end
+                    end
+                    if inp.candidates and #inp.candidates == 1 and inp.candidates[1].displayName then
+                        inp.label = inp.candidates[1].displayName
+                    elseif inp.selectedDisplayName and inp.selectedDisplayName ~= "" then
+                        inp.label = inp.selectedDisplayName
+                    end
+                end
+            end
+        end
+    end
     self.selectedDetail = detail
     if detail and detail.hasWorkbench ~= nil then
         local prevHasBench = self.hasWorkbench
@@ -2302,15 +2372,19 @@ function SN2CraftWindow:updateControlStates()
 
     if self.wbAssistBtn and self.wbDelegateBtn then
         if wbMode == "DELEGATED" then
+            self.wbDelegateBtn:setEnable(true)
             self.wbDelegateBtn.backgroundColor = { r = 0.14, g = 0.34, b = 0.48, a = 0.96 }
             self.wbDelegateBtn.borderColor = { r = 0.42, g = 0.82, b = 0.98, a = 1.0 }
-            self.wbAssistBtn.backgroundColor = { r = 0.13, g = 0.13, b = 0.15, a = 0.88 }
-            self.wbAssistBtn.borderColor = { r = 0.32, g = 0.32, b = 0.36, a = 0.85 }
+            self.wbAssistBtn:setEnable(not busy)
+            self.wbAssistBtn.backgroundColor = busy and { r = 0.10, g = 0.10, b = 0.12, a = 0.55 } or { r = 0.13, g = 0.13, b = 0.15, a = 0.88 }
+            self.wbAssistBtn.borderColor = busy and { r = 0.24, g = 0.24, b = 0.28, a = 0.45 } or { r = 0.32, g = 0.32, b = 0.36, a = 0.85 }
         else
+            self.wbAssistBtn:setEnable(true)
             self.wbAssistBtn.backgroundColor = { r = 0.14, g = 0.42, b = 0.26, a = 0.95 }
             self.wbAssistBtn.borderColor = { r = 0.35, g = 0.82, b = 0.52, a = 1.0 }
-            self.wbDelegateBtn.backgroundColor = { r = 0.13, g = 0.13, b = 0.15, a = 0.88 }
-            self.wbDelegateBtn.borderColor = { r = 0.32, g = 0.32, b = 0.36, a = 0.85 }
+            self.wbDelegateBtn:setEnable(not busy)
+            self.wbDelegateBtn.backgroundColor = busy and { r = 0.10, g = 0.10, b = 0.12, a = 0.55 } or { r = 0.13, g = 0.13, b = 0.15, a = 0.88 }
+            self.wbDelegateBtn.borderColor = busy and { r = 0.24, g = 0.24, b = 0.28, a = 0.45 } or { r = 0.32, g = 0.32, b = 0.36, a = 0.85 }
         end
     end
 
@@ -2441,6 +2515,12 @@ function SN2CraftWindow:onClickInputRow(inp)
 end
 
 function SN2CraftWindow:onSelectWbModeAssist()
+    local bgJob = SN2WorkbenchJobManager.getJob(self.terminalObj)
+    local busy = (bgJob ~= nil) or (SN2CraftWindow.activeSession ~= nil and SN2CraftWindow.activeSession.active)
+    if busy then
+        self:updateControlStates()
+        return
+    end
     local player = getSpecificPlayer(self.playerNum)
     SN2CraftWindow.setPreferredWorkbenchMode(player, "ASSIST")
     self:rebuildRenderCache()
@@ -2448,6 +2528,12 @@ function SN2CraftWindow:onSelectWbModeAssist()
 end
 
 function SN2CraftWindow:onSelectWbModeDelegate()
+    local bgJob = SN2WorkbenchJobManager.getJob(self.terminalObj)
+    local busy = (bgJob ~= nil) or (SN2CraftWindow.activeSession ~= nil and SN2CraftWindow.activeSession.active)
+    if busy then
+        self:updateControlStates()
+        return
+    end
     local player = getSpecificPlayer(self.playerNum)
     SN2CraftWindow.setPreferredWorkbenchMode(player, "DELEGATED")
     self:rebuildRenderCache()

@@ -199,19 +199,25 @@ end
 local function stopServerWorkbenchJob(netId, bannerKey, bannerA1, bannerA2)
     local job = serverWorkbenchJobs[netId]
     serverWorkbenchJobs[netId] = nil
+    local jx, jy, jz = nil, nil, nil
     if job then
         job.active = false
-        if job.tx ~= nil and job.ty ~= nil and job.tz ~= nil then
+        jx, jy, jz = job.tx, job.ty, job.tz
+        if jx ~= nil and jy ~= nil and jz ~= nil then
             sendServerCommand("SN2", "workbenchAnim", {
-                tx = job.tx,
-                ty = job.ty,
-                tz = job.tz,
+                tx = jx,
+                ty = jy,
+                tz = jz,
                 active = false,
                 frame = 0,
             })
         end
     end
-    sendServerCommand("SN2", "wbStatus", buildWbStatusPayload(netId, nil, bannerKey, bannerA1, bannerA2))
+    local stopPayload = buildWbStatusPayload(netId, nil, bannerKey, bannerA1, bannerA2)
+    stopPayload.tx = jx
+    stopPayload.ty = jy
+    stopPayload.tz = jz
+    sendServerCommand("SN2", "wbStatus", stopPayload)
     local any = false
     for _ in pairs(serverWorkbenchJobs) do
         any = true
@@ -896,6 +902,239 @@ local function onSN2ClientCommand(module, command, player, args)
         local netId = st and tostring(st.networkId or "") or tostring(args.netId or "")
         local job = (netId ~= "") and serverWorkbenchJobs[netId] or nil
         replyToPlayer(player, reqId, "wbQuery", buildWbStatusPayload(netId, job))
+        return
+    end
+
+    if command == "debugPlace" then
+        local isAdminOrDebug = (player and player.getAccessLevel and string.lower(tostring(player:getAccessLevel())) == "admin")
+            or (isDebugEnabled and isDebugEnabled())
+        if not isAdminOrDebug then return end
+        local cell = getCell and getCell()
+        if not cell or args.x == nil or args.y == nil or args.z == nil or not args.deviceType then return end
+        local x, y, z = math.floor(args.x), math.floor(args.y), math.floor(args.z)
+        local sq = cell:getGridSquare(x, y, z)
+        if not sq or not sq:getFloor() then return end
+
+        local devType = tostring(args.deviceType)
+        local META = {
+            TERMINAL = { name = "SN2 Smart Storage Terminal", solid = true },
+            CRATE = { name = "SN2 Smart Crate", solid = true },
+            FRIDGE = { name = "SN2 Smart Fridge", solid = true },
+            INCINERATOR = { name = "SN2 Smart Incinerator", solid = true },
+            WORKBENCH = { name = "SN2 Smart Workbench", solid = true },
+            WIRELESS_STATION = { name = "SN2 Smart Wireless Station", solid = true },
+            CABLE = { name = "SN2 Smart Cable", solid = false },
+        }
+        local meta = META[devType]
+        if not meta then return end
+
+        StorageNetwork2.ensureSpritesRegistered()
+
+        local function initObj(obj, t, dir, half)
+            local md = obj:getModData()
+            md.sn2Type = t
+            md.sn2Dir = dir or "s"
+            if t == "WORKBENCH" then
+                md.sn2Half = half or 0
+            end
+            if instanceof(obj, "IsoThumpable") and meta.solid then
+                obj:setIsThumpable(true)
+                obj:setCanPassThrough(false)
+                obj:setBlockAllTheSquare(true)
+                obj:setHoppable(false)
+                obj:setThumpDmg(1)
+                local hp = (t == "WORKBENCH") and 400 or 300
+                obj:setMaxHealth(hp)
+                obj:setHealth(hp)
+            end
+            if t == "TERMINAL" then
+                md.sn2Terminal = true
+                if (not md.sn2NetworkId or md.sn2NetworkId == "") and StorageNetwork2.allocateNetworkId then
+                    md.sn2NetworkId = StorageNetwork2.allocateNetworkId()
+                end
+            end
+        end
+
+        if devType == "WORKBENCH" then
+            local sq2 = cell:getGridSquare(x + 1, y, z)
+            if not sq2 or not sq2:getFloor() then return end
+            if SN2BuildCallbacks and (not SN2BuildCallbacks.solidOnIsValid({ square = sq }) or not SN2BuildCallbacks.solidOnIsValid({ square = sq2 })) then
+                return
+            end
+            local parts = {
+                { sq = sq,  half = 0, spr = StorageNetwork2.getDeviceBaseSprite("WORKBENCH", "s", 0) },
+                { sq = sq2, half = 1, spr = StorageNetwork2.getDeviceBaseSprite("WORKBENCH", "s", 1) },
+            }
+            for _, part in ipairs(parts) do
+                local partObj = IsoThumpable.new(cell, part.sq, part.spr, false, nil)
+                partObj:setName(meta.name)
+                initObj(partObj, "WORKBENCH", "s", part.half)
+                part.sq:AddSpecialObject(partObj)
+                part.sq:RecalcProperties()
+                part.sq:RecalcAllWithNeighbours(true)
+                partObj:transmitCompleteItemToClients()
+            end
+            broadcastVisualsAt(x, y, z)
+            return
+        end
+
+        if devType == "CRATE" then
+            if SN2BuildCallbacks and not SN2BuildCallbacks.crateOnIsValid({ square = sq }) then return end
+        elseif devType == "CABLE" then
+            if SN2BuildCallbacks and not SN2BuildCallbacks.cableOnIsValid({ square = sq }) then return end
+        elseif devType == "WIRELESS_STATION" then
+            if SN2BuildCallbacks and not SN2BuildCallbacks.wirelessStationOnIsValid({ square = sq }) then return end
+        else
+            if SN2BuildCallbacks and not SN2BuildCallbacks.solidOnIsValid({ square = sq }) then return end
+        end
+
+        local spriteName = StorageNetwork2.getDeviceBaseSprite(devType, "s", 0)
+        local obj
+        if meta.solid then
+            local crateCount = 0
+            if devType == "CRATE" then
+                local objs = sq:getObjects()
+                if objs then
+                    for i = 0, objs:size() - 1 do
+                        local o = objs:get(i)
+                        local md = o and o.getModData and o:getModData()
+                        if md and md.sn2Type == "CRATE" then
+                            crateCount = crateCount + 1
+                        end
+                    end
+                end
+            end
+            obj = IsoThumpable.new(cell, sq, spriteName, false, nil)
+            obj:setName(meta.name)
+            initObj(obj, devType, "s", 0)
+            if devType == "CRATE" and crateCount > 0 and obj.setRenderYOffset then
+                obj:setRenderYOffset(crateCount * 27)
+            end
+            sq:AddSpecialObject(obj)
+        else
+            obj = IsoObject.new(cell, sq, spriteName)
+            obj:setName(meta.name)
+            initObj(obj, "CABLE", "s", 0)
+            sq:AddTileObject(obj)
+        end
+
+        sq:RecalcProperties()
+        sq:RecalcAllWithNeighbours(true)
+        obj:transmitCompleteItemToClients()
+        if devType == "TERMINAL" and player and StorageNetwork2.registerTerminalCreator then
+            StorageNetwork2.registerTerminalCreator(obj, player)
+        end
+        broadcastVisualsAt(x, y, z)
+        return
+    end
+
+    if command == "debugRemove" then
+        local isAdminOrDebug = (player and player.getAccessLevel and string.lower(tostring(player:getAccessLevel())) == "admin")
+            or (isDebugEnabled and isDebugEnabled())
+        if not isAdminOrDebug then return end
+        local cell = getCell and getCell()
+        if not cell or args.x == nil or args.y == nil or args.z == nil then return end
+        local x, y, z = math.floor(args.x), math.floor(args.y), math.floor(args.z)
+        local sq = cell:getGridSquare(x, y, z)
+        if not sq then return end
+
+        local wantType = args.deviceType and tostring(args.deviceType) or nil
+        local objs = sq:getObjects()
+        if not objs then return end
+
+        local targetObj = nil
+        local foundType = nil
+        for i = objs:size() - 1, 0, -1 do
+            local cand = objs:get(i)
+            local md = cand and cand.getModData and cand:getModData()
+            local t = md and md.sn2Type or (md and md.sn2Terminal == true and "TERMINAL" or nil)
+            if t and (not wantType or t == wantType) then
+                targetObj = cand
+                foundType = t
+                break
+            end
+        end
+        if not targetObj then return end
+
+        local function removeSingleServer(tsq, tobj)
+            if not tsq or not tobj then return end
+            tsq:transmitRemoveItemFromSquare(tobj)
+            tsq:RemoveTileObject(tobj)
+            tsq:RecalcProperties()
+            tsq:RecalcAllWithNeighbours(true)
+        end
+
+        if foundType == "WORKBENCH" then
+            local md = targetObj:getModData()
+            local dir = (md and md.sn2Dir) or "s"
+            local half = (md and md.sn2Half) or 0
+            local sign = (half == 1) and -1 or 1
+            local dx, dy = (dir == "e" or dir == "w") and 0 or sign, (dir == "e" or dir == "w") and sign or 0
+            local pairSq = cell:getGridSquare(x + dx, y + dy, z)
+            local pairObj = nil
+            if pairSq and pairSq:getObjects() then
+                local pObjs = pairSq:getObjects()
+                for i = pObjs:size() - 1, 0, -1 do
+                    local c = pObjs:get(i)
+                    local pmd = c and c.getModData and c:getModData()
+                    if pmd and pmd.sn2Type == "WORKBENCH" then
+                        pairObj = c
+                        break
+                    end
+                end
+            end
+            removeSingleServer(sq, targetObj)
+            removeSingleServer(pairSq, pairObj)
+            broadcastVisualsAt(x, y, z)
+            if pairSq then broadcastVisualsAt(pairSq:getX(), pairSq:getY(), pairSq:getZ()) end
+            return
+        end
+
+        if foundType == "TERMINAL" then
+            if not StorageNetwork2.isTerminalEmpty(targetObj) then
+                return
+            end
+            local md = targetObj:getModData()
+            if md and md.sn2NetworkId then
+                if serverWorkbenchJobs[md.sn2NetworkId] then
+                    stopServerWorkbenchJob(md.sn2NetworkId, "UI_SN2_CraftStopped")
+                end
+                StorageNetwork2.onTerminalRemoved(md.sn2NetworkId)
+            end
+        end
+
+        removeSingleServer(sq, targetObj)
+        broadcastVisualsAt(x, y, z)
+        return
+    end
+
+    if command == "debugSpawnItems" then
+        local isAdminOrDebug = (player and player.getAccessLevel and string.lower(tostring(player:getAccessLevel())) == "admin")
+            or (isDebugEnabled and isDebugEnabled())
+        if not isAdminOrDebug or not player or not player.getInventory then return end
+        local inv = player:getInventory()
+        if not inv then return end
+        local types = {
+            "StorageNetwork2.SmartTerminal",
+            "StorageNetwork2.SmartCrate",
+            "StorageNetwork2.SmartCrate",
+            "StorageNetwork2.SmartFridge",
+            "StorageNetwork2.SmartIncinerator",
+            "StorageNetwork2.SmartWorkbench",
+        }
+        if getServerSandboxBool("EnableWirelessTerminal", true) then
+            table.insert(types, "StorageNetwork2.SmartWirelessStation")
+            table.insert(types, "StorageNetwork2.SmartWirelessTerminal")
+        end
+        for _ = 1, 10 do
+            table.insert(types, "StorageNetwork2.SmartCable")
+        end
+        for _, ft in ipairs(types) do
+            local it = inv:AddItem(ft)
+            if it and sendAddItemToContainer then
+                sendAddItemToContainer(inv, it)
+            end
+        end
         return
     end
 end

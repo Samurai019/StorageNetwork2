@@ -164,12 +164,51 @@ local function onSN2ServerCommand(module, command, args)
     end
 
     if command == "netVisuals" and StorageNetwork2 then
-        local cell = getCell and getCell()
-        local sq = (cell and args.x ~= nil and args.y ~= nil and args.z ~= nil)
-            and cell:getGridSquare(math.floor(args.x), math.floor(args.y), math.floor(args.z))
-            or nil
-        if sq and StorageNetwork2.syncClientVisualsAtSquare then
-            StorageNetwork2.syncClientVisualsAtSquare(sq, tostring(args.lightMode or "OFF"), args.wbPowered == true)
+        if args.x ~= nil and args.y ~= nil and args.z ~= nil then
+            local vx, vy, vz = math.floor(args.x), math.floor(args.y), math.floor(args.z)
+            local mode = tostring(args.lightMode or "OFF")
+            local wbPow = (args.wbPowered == true)
+            local cell = getCell and getCell()
+            local sq = cell and cell:getGridSquare(vx, vy, vz) or nil
+            if sq and StorageNetwork2.syncClientVisualsAtSquare then
+                StorageNetwork2.syncClientVisualsAtSquare(sq, mode, wbPow)
+            end
+            -- Re-apply once ~250ms later in case transmitCompleteItemToClients()
+            -- for a newly built/placed object arrives a few frames after netVisuals.
+            SN2Net._pendingVisuals = SN2Net._pendingVisuals or {}
+            local dueMs = (getTimestampMs and getTimestampMs() or 0) + 250
+            table.insert(SN2Net._pendingVisuals, { x = vx, y = vy, z = vz, mode = mode, wbPow = wbPow, due = dueMs })
+            if not SN2Net._visualTickHooked and Events.OnTick then
+                SN2Net._visualTickHooked = true
+                SN2Net._onVisualRetryTick = function()
+                    local q = SN2Net._pendingVisuals
+                    if not q or #q == 0 then
+                        Events.OnTick.Remove(SN2Net._onVisualRetryTick)
+                        SN2Net._visualTickHooked = false
+                        return
+                    end
+                    local now = getTimestampMs and getTimestampMs() or 0
+                    local c = getCell and getCell()
+                    local i = 1
+                    while i <= #q do
+                        local item = q[i]
+                        if now >= item.due then
+                            local s = c and c:getGridSquare(item.x, item.y, item.z) or nil
+                            if s and StorageNetwork2 and StorageNetwork2.syncClientVisualsAtSquare then
+                                StorageNetwork2.syncClientVisualsAtSquare(s, item.mode, item.wbPow)
+                            end
+                            table.remove(q, i)
+                        else
+                            i = i + 1
+                        end
+                    end
+                    if #q == 0 then
+                        Events.OnTick.Remove(SN2Net._onVisualRetryTick)
+                        SN2Net._visualTickHooked = false
+                    end
+                end
+                Events.OnTick.Add(SN2Net._onVisualRetryTick)
+            end
         end
         return
     end

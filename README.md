@@ -8,7 +8,7 @@
 
 A high-performance **AE2-style (Applied Energistics 2) virtual item storage network** mod for **Project Zomboid (Build 42+)**, powered by the [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) Java Agent framework.
 
-- **Current Version**: `v1.0.0`
+- **Current Version**: `v1.0.1`
 - **Target Game**: Project Zomboid **Build 42+**
 - **Required Dependency**: [ZombieBuddy](https://github.com/zed-0xff/ZombieBuddy) (`>= 2.0.0`)
 - **Steam Workshop**: [StorageNetwork2 (Workshop ID: 3852323924)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852323924) (`Mod ID: StorageNetwork2`)
@@ -86,6 +86,7 @@ All devices can be built from the vanilla **Build 42 Build Menu (Electrical)** a
 
 ## Changelog Highlights
 
+- **`v1.0.1`** — Project Zomboid **Build 42.23** compatibility (`GameServer.getPlayers()` `List<IsoPlayer>`), shared client/server `SN2BuildCallbacks` fixing multiplayer device building, multiplayer item withdrawal & wireless terminal binding fixes, server-authoritative debug place/remove/spawn, automatic LED refresh on join/build, client-side localization for items & craft recipes on English dedicated servers, delegated craft stop & mode-lock fixes, and escaped `%` signs in translations.
 - **`v1.0.0`** — Persistent UI window layout & state memory (`SN2_UIState.lua`), realistic 3D Smart Fridge remake (`SN2_Devices.pack`), vanilla surface-height Smart Crate stacking fix, Debug **Disco Mode** RGB lighting easter egg, and in-game mod `poster.png` for Workshop release.
 - **`v0.8.0–v0.9.x`** — Multiplayer support with server-authoritative sync, member invitation & permission management, team-averaged Organized/Disorganized capacity bonuses, and 2×1 Workbench sprite/tile alignment.
 - **`v0.7.0`** — Smart Wireless Station, Smart Personal Wireless Terminal, map-wide cached remote access across unloaded chunks, Terminal backup battery power (`Base.Battery` / Car Batteries), and left-click screen-space Terminal picking.

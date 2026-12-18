@@ -149,6 +149,15 @@ onSN2FlickerTick = function()
         SN2TransferFlicker.timedTerminals[termObj] = nil
         if not SN2TransferFlicker.activeTerminals[termObj] and isFlickerTargetValid(termObj) then
             StorageNetwork2.pulseNetworkTransferLights(termObj, false, "", false)
+            if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+                local tArgs = SN2Net.buildTargetArgs(termObj)
+                if tArgs.tx ~= nil and tArgs.ty ~= nil and tArgs.tz ~= nil then
+                    SN2Net.notify("pulseLights", {
+                        tx = tArgs.tx, ty = tArgs.ty, tz = tArgs.tz,
+                        active = false, zone = "", includeWireless = false,
+                    })
+                end
+            end
         end
     end
 
@@ -362,6 +371,9 @@ local function isTerminalValidForTransfer(character, terminalObj, wirelessItem)
             if StorageNetwork2.getWirelessBatteryLevel(wirelessItem) <= 0.0001 then
                 return false
             end
+        end
+        if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+            return true
         end
         local st = StorageNetwork2.inspectTerminalState(terminalObj)
         if not st or not st.valid or not st.powered or st.conflict or not st.hasWirelessStation then
@@ -769,6 +781,9 @@ function SN2WithdrawAction:isValid()
     if not isTerminalValidForTransfer(self.character, self.terminalObj, self.wirelessItem) then
         return false
     end
+    if SN2Net and SN2Net.isMPClient and SN2Net.isMPClient() then
+        return (self.batchCount or 0) > 0
+    end
     local info = StorageNetwork2.getWithdrawEntryInfo(self.terminalObj, self.zoneName, self.bucketKey)
     return info and info.exists == true and (info.count or 0) > 0
 end
@@ -1021,23 +1036,40 @@ function SN2_QueueDeposit(player, terminalObj, itemList, zoneName, wirelessItem)
         end
     end
 
+    local isMP = SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()
+    local isWireless = (wirelessItem ~= nil or type(terminalObj) == "string")
     local st = StorageNetwork2.inspectTerminalState(terminalObj)
-    if not st or not st.valid or not st.powered then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_CtxNoPowerTip") end
-        return 0
-    end
-    if st.conflict then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
-        return 0
-    end
-    if (wirelessItem ~= nil or type(terminalObj) == "string") and not st.hasWirelessStation then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
-        return 0
+    if not (isMP and isWireless) then
+        if not st or not st.valid or not st.powered then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_CtxNoPowerTip") end
+            return 0
+        end
+        if st.conflict then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
+            return 0
+        end
+        if isWireless and not st.hasWirelessStation then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
+            return 0
+        end
     end
 
     local zone = zoneName or "NORMAL"
-    local maxW = (zone == "FRIDGE") and (st.fridgeMaxWeight or 0) or (st.normalMaxWeight or 0)
-    local curW = (zone == "FRIDGE") and (st.fridgeCurrentWeight or 0) or (st.normalCurrentWeight or 0)
+    local maxW = (zone == "FRIDGE") and ((st and st.fridgeMaxWeight) or 0) or ((st and st.normalMaxWeight) or 0)
+    local curW = (zone == "FRIDGE") and ((st and st.fridgeCurrentWeight) or 0) or ((st and st.normalCurrentWeight) or 0)
+    if isMP and win and win.terminalObj == terminalObj then
+        if zone == "FRIDGE" then
+            if (win.fridgeMaxWeight or 0) > 0 then
+                maxW = win.fridgeMaxWeight
+                curW = win.fridgeCurrentWeight or 0
+            end
+        else
+            if (win.normalMaxWeight or 0) > 0 then
+                maxW = win.normalMaxWeight
+                curW = win.normalCurrentWeight or 0
+            end
+        end
+    end
     if maxW <= 0 then
         if win and win:getIsVisible() then
             win.statusMessage = (zone == "FRIDGE") and getText("UI_SN2_DepositFridgeLocked") or getText("UI_SN2_DepositNoCrates")
@@ -1137,25 +1169,59 @@ function SN2_QueueWithdraw(player, terminalObj, zoneName, bucketKeys, requestedQ
         end
     end
 
-    local st = StorageNetwork2.inspectTerminalState(terminalObj)
-    if not st or not st.valid or not st.powered then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_CtxNoPowerTip") end
-        return 0
-    end
-    if st.conflict then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
-        return 0
-    end
-    if (wirelessItem ~= nil or type(terminalObj) == "string") and not st.hasWirelessStation then
-        if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
-        return 0
+    local isMP = SN2Net and SN2Net.isMPClient and SN2Net.isMPClient()
+    local isWireless = (wirelessItem ~= nil or type(terminalObj) == "string")
+    if not (isMP and isWireless) then
+        local st = StorageNetwork2.inspectTerminalState(terminalObj)
+        if not st or not st.valid or not st.powered then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_CtxNoPowerTip") end
+            return 0
+        end
+        if st.conflict then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_NetworkConflictBanner") end
+            return 0
+        end
+        if isWireless and not st.hasWirelessStation then
+            if win and win:getIsVisible() then win.statusMessage = getText("UI_SN2_WirelessNoStation") end
+            return 0
+        end
     end
 
     local zone = zoneName or "NORMAL"
     local actionsQueued = 0
 
+    local mpRowMap = nil
+    if isMP and win and win.currentItems then
+        mpRowMap = {}
+        for i = 1, #win.currentItems do
+            local r = win.currentItems[i]
+            if r and r.key then
+                mpRowMap[r.key] = r
+            end
+        end
+    end
+
     for _, key in ipairs(bucketKeys) do
-        local info = StorageNetwork2.getWithdrawEntryInfo(terminalObj, zone, key)
+        local info = nil
+        if isMP then
+            local row = mpRowMap and mpRowMap[key] or nil
+            if row and (tonumber(row.count) or 0) > 0 then
+                info = {
+                    exists = true,
+                    count = tonumber(row.count) or 0,
+                    unitWeight = tonumber(row.weight) or 0.5,
+                }
+            else
+                local fallbackCount = (requestedQtyPerKey and requestedQtyPerKey > 0) and requestedQtyPerKey or 1
+                info = {
+                    exists = true,
+                    count = fallbackCount,
+                    unitWeight = 0.5,
+                }
+            end
+        else
+            info = StorageNetwork2.getWithdrawEntryInfo(terminalObj, zone, key)
+        end
         if info and info.exists and (info.count or 0) > 0 then
             local avail = math.floor(info.count)
             local req = (requestedQtyPerKey < 0) and avail or math.min(avail, requestedQtyPerKey)
